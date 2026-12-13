@@ -87,7 +87,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 
 - **Measured choices:** #150, #57.
 - **Experts with gate and up in two types:** #27.
-- **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (being built: correct here by forcing its paths on newer cards; tuning needs someone with a Turing card).
+- **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
 
 ## 6. Vulkan: speed and what is left
 
