@@ -87,11 +87,13 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 
 - **Measured choices:** #150, #57.
 - **Experts with gate and up in two types:** #27.
-- **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 (Turing, help wanted).
+- **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (being built: correct here by forcing its paths on newer cards; tuning needs someone with a Turing card).
 
 ## 6. Vulkan: speed and what is left
 
-The mixture models come to Vulkan with step 1: their shaders exist, the kernels are behind the GPU interface, and the rebuild wires them in (#214 how a step hands missing experts to the decode kernels), so that every model runs on Vulkan as on CUDA. What is left after that is speed and the rarer paths (#42):
+The mixture models came to Vulkan with step 1: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block. What is left is speed and the rarer paths (#42):
+- **K and V beyond VRAM on Vulkan** (the far pool), so long contexts fit on Vulkan as on CUDA.
+- **The host gate on unified memory**, so integrated GPUs need not split a step at the experts.
 - **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#216's rest).
 - **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), #255 prompt steps bounded by their measured price on a driver with a timeout, #207 one memory pool and a sampler without FP64.
 - **The fused read of the stream mixers** on Vulkan, which is correct but still slower than the separate chain (#42).
