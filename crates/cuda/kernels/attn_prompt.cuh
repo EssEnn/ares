@@ -3,7 +3,8 @@
 // One block is one ITEM of up to 128 vectors (the query heads of one KV head of up to 128 / G
 // rows) over one range of cells, in entries of one kind, that starts at a multiple of 32
 // cells. Eight warps, each with 16 vectors as the rows of the products, walk the cells in
-// chunks of 32:
+// chunks of 32 (on Turing at a head size of 256, four warps and items of up to 64 vectors:
+// `prompt_warps`):
 //
 //   decode    the stored rows of the chunk, already in registers, to f16 tiles in shared
 //             memory (K and V), or copy them there when they are f16
@@ -25,27 +26,33 @@
 
 #include "attn_decode.cuh"
 
-#define PROMPT_WARPS 8
-#define PROMPT_VECS 128
 #define PROMPT_CHUNK 32
 #define PROMPT_Q_MAX 16383.0f  // the largest query code of the integer scores (15 bits)
 
 // c += a * b with f16 accumulators: a 16x16 (row), b 16x8 (col), c two half2.
 static __device__ __forceinline__ void mma_f16_f16(
     uint32_t (&c)[2], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+#if ARES_TURING
+    ares_turing_mma_f16_f16(c[0], c[1], a[0], a[1], a[2], a[3], b0, b1);
+#else
     asm("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%0, %1}, {%2, %3, %4, %5}, {%6, %7}, "
         "{%0, %1};\n"
         : "+r"(c[0]), "+r"(c[1])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#endif
 }
 
 // c += a * b with f32 accumulators (not volatile: the compiler may schedule it).
 static __device__ __forceinline__ void mma_f32(
     float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+#if ARES_TURING
+    ares_turing_mma_f16_f32(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+#else
     asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, "
         "{%8, %9}, {%0, %1, %2, %3};\n"
         : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#endif
 }
 
 // Halves offset of value `col` of row `row` in a swizzled tile of rows of D halves.
@@ -62,18 +69,26 @@ static __device__ __forceinline__ int swzb(int row, int col) {
 
 // c += a * b in integers: a 16x32 signed bytes (row), b 32x8 signed bytes (col).
 static __device__ __forceinline__ void mma_s8(int (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+#if ARES_TURING
+    ares_turing_mma_i8_k32<false>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+#else
     asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, "
         "{%8, %9}, {%0, %1, %2, %3};\n"
         : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#endif
 }
 
 // The same with a as unsigned bytes.
 static __device__ __forceinline__ void mma_u8s8(int (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+#if ARES_TURING
+    ares_turing_mma_i8_k32<true>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+#else
     asm("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, "
         "{%8, %9}, {%0, %1, %2, %3};\n"
         : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#endif
 }
 
 #define PROMPT_RAW_WORDS 9  // q8: 34 bytes, from 2 bytes before its start at most
@@ -246,13 +261,21 @@ static __device__ __forceinline__ void ldsm_x4_trans(uint32_t (&r)[4], uint32_t 
                  : "memory");
 }
 
+// Warps of the prompt kernel, 16 vectors each: 8, and 4 on Turing at a head size of 256, whose
+// 64 KiB of shared memory per block hold the queries of no more (src/attention/plan.rs).
+template <int D>
+__host__ __device__ constexpr int prompt_warps() {
+    return ARES_TURING && D == 256 ? 4 : 8;
+}
+
 // Shared memory of the prompt kernel, in bytes (src/attention/plan.rs repeats it): the
-// queries (f16, or the high and low bytes of the integers), the tiles of a chunk (K twice for
-// the integer scores, whose next tile is decoded while the tensor cores read this one), and
-// for the integer scores the scales of K and the tile mean of K as codes with their scales.
-__host__ __device__ constexpr int prompt_smem_bytes(int d, bool i8) {
-    return i8 ? 128 * d * 2 + 2 * PROMPT_CHUNK * d + PROMPT_CHUNK * d * 2 + 2 * (d / 32) * PROMPT_CHUNK * 4 + 3 * d + (d / 32) * 4
-              : 128 * d * 2 + 2 * PROMPT_CHUNK * d * 2;
+// queries (f16, or the high and low bytes of the integers) of `vecs` vectors, the tiles of a
+// chunk (K twice for the integer scores, whose next tile is decoded while the tensor cores
+// read this one), and for the integer scores the scales of K and the tile mean of K as codes
+// with their scales.
+__host__ __device__ constexpr int prompt_smem_bytes(int d, int vecs, bool i8) {
+    return i8 ? vecs * d * 2 + 2 * PROMPT_CHUNK * d + PROMPT_CHUNK * d * 2 + 2 * (d / 32) * PROMPT_CHUNK * 4 + 3 * d + (d / 32) * 4
+              : vecs * d * 2 + 2 * PROMPT_CHUNK * d * 2;
 }
 
 // I8: the scores in integers (converted entries with K in q8 to q4): the codes of K against
@@ -268,7 +291,8 @@ static __device__ void attn_prompt_body(
     const uint32_t* tables, const uint8_t* exact_pool, const uint8_t* conv_pool,
     const uint8_t* far_pool, const float* q, const float* gate, float* out, float* st_acc,
     float* st_lse, uint64_t cfg, float scale_log2) {
-    constexpr int NT = PROMPT_WARPS * 32;
+    constexpr int VECS = 16 * prompt_warps<D>();
+    constexpr int NT = prompt_warps<D>() * 32;
     constexpr int C = PROMPT_CHUNK;
     constexpr int GROUPS = D / 32;
     // group decodes per side and chunk: C rows of GROUPS groups; a thread takes `PER` of them
@@ -281,8 +305,8 @@ static __device__ void attn_prompt_body(
     extern __shared__ __align__(16) uint8_t smem[];
     __half* Qs = reinterpret_cast<__half*>(smem);
     int8_t* Qh = reinterpret_cast<int8_t*>(smem);
-    uint8_t* Ql = smem + PROMPT_VECS * D;
-    uint8_t* Kraw = smem + PROMPT_VECS * D * 2;               // K tile(s)
+    uint8_t* Ql = smem + VECS * D;
+    uint8_t* Kraw = smem + VECS * D * 2;               // K tile(s)
     __half* Vt = reinterpret_cast<__half*>(Kraw + (I8 ? 2 : 1) * KTILE);
     float* ksc = reinterpret_cast<float*>(Vt + C * D);           // [2][GROUPS][C] (I8)
     // (I8) the K mean of the current tile as codes: rows mh, ml and a row of zeros, and the
@@ -364,7 +388,7 @@ static __device__ void attn_prompt_body(
         const uint32_t offa = (uint32_t)(((2 * j + (lane >> 4)) ^ x7) * 16);
         const uint32_t offb = (uint32_t)(((2 * j + ((lane >> 3) & 1)) ^ x7) * 16);
         qa[j] = sbase + qrow + offa;
-        ka[j] = sbase + (uint32_t)(PROMPT_VECS * D * 2) + krow + offb;
+        ka[j] = sbase + (uint32_t)(VECS * D * 2) + krow + offb;
         va[j] = smem_addr(Vt) + vrow + offa;
     }
 
@@ -490,7 +514,7 @@ static __device__ void attn_prompt_body(
     // (I8) the dot products of the warp's vectors with the K mean of the mean tile, into mdA and
     // mdB: the mean's rows (high and low codes) are the columns 0 and 1 of a tile of 8 cells
     // whose other six read the zero row
-    auto mean_dots = [&]() {
+    auto mean_dots = [&](uint32_t ent) {
         if constexpr (I8) {
             float md0 = 0.0f, md1 = 0.0f;  // rows gq and gq + 8, at the lanes of tq 0
             const int mrow = min(lane & 7, 2);
@@ -500,7 +524,7 @@ static __device__ void attn_prompt_body(
                 uint32_t ah[4], al[4], mb[4];
                 const uint32_t at = (uint32_t)(128 * (gi / 4));
                 ldsm_x4(ah, qa[gi % 4] + at);
-                ldsm_x4(al, qa[gi % 4] + at + PROMPT_VECS * D);
+                ldsm_x4(al, qa[gi % 4] + at + VECS * D);
                 const int piece = 2 * gi + ((lane >> 3) & 1);
                 ldsm_x4(mb, mbase + (uint32_t)((piece ^ mrow) * 16));
                 int ch[4] = {0, 0, 0, 0}, cl[4] = {0, 0, 0, 0};
@@ -514,13 +538,34 @@ static __device__ void attn_prompt_body(
             // from the lane of tq 0 of the quad, times the query's scale
             mdA = __shfl_sync(0xffffffffu, md0, lane & ~3) * qsA;
             mdB = __shfl_sync(0xffffffffu, md1, lane & ~3) * qsB;
+        } else {
+#if ARES_TURING
+            // On Turing at a head size of 256 the integer kernel does not fit a block's shared
+            // memory and this one takes K in q7 to q4: the dot products of the f16 queries with
+            // the tile's K mean in f32, a quarter of the values in each lane of the quad.
+            const __half* mk = reinterpret_cast<const __half*>(
+                conv_entry(conv_pool, far_pool, ent & ~ATTN_CONVERTED_BIT, g.entry_c) + head_c);
+            float md0 = 0.0f, md1 = 0.0f;
+            for (int j = tq; j < D; j += 4) {
+                const float m = __half2float(mk[j]);
+                md0 = fmaf(__half2float(Qs[swz<D>(vA, j)]), m, md0);
+                md1 = fmaf(__half2float(Qs[swz<D>(vB, j)]), m, md1);
+            }
+            md0 += __shfl_xor_sync(0xffffffffu, md0, 1);
+            md0 += __shfl_xor_sync(0xffffffffu, md0, 2);
+            md1 += __shfl_xor_sync(0xffffffffu, md1, 1);
+            md1 += __shfl_xor_sync(0xffffffffu, md1, 2);
+            mdA = md0;
+            mdB = md1;
+#endif
         }
     };
     // a new tile: the V mean of the one before, the K mean's dot products of this one (a K mean
-    // means K in q7 to q4, so the integer kernel; its mean tile was built before the barrier)
+    // means K in q7 to q4, so the integer kernel, whose mean tile was built before the barrier,
+    // except on Turing at a head size of 256)
     auto new_tile = [&](uint32_t ent) {
         if (v_mean && cur_ent != 0xffffffffu) flush_mean(cur_ent);
-        if (k_mean && warp_active) mean_dots();
+        if (k_mean && warp_active) mean_dots(ent);
         cur_ent = ent;
     };
     // S = Q K^T for 16 vectors x 32 cells (four tiles of 8), from K tile `kbuf`; with I8 still
@@ -535,7 +580,7 @@ static __device__ void attn_prompt_body(
                 uint32_t ah[4], al[4], b[4], b2[4];
                 const uint32_t at = (uint32_t)(128 * (gi / 4));
                 ldsm_x4(ah, qa[gi % 4] + at);
-                ldsm_x4(al, qa[gi % 4] + at + PROMPT_VECS * D);
+                ldsm_x4(al, qa[gi % 4] + at + VECS * D);
                 ldsm_x4(b, ka[gi % 4] + kb + at);
                 ldsm_x4(b2, ka[gi % 4] + kb + at + 16 * D);
                 const float* sc = ksc + (kbuf * GROUPS + gi) * C + 2 * tq;
@@ -856,7 +901,7 @@ static __device__ void attn_prompt_body(
 }
 
 #define ARES_ATTN_PROMPT(NAME, D, I8)                                                                 \
-    extern "C" __global__ void __launch_bounds__(32 * PROMPT_WARPS, 1) NAME(                          \
+    extern "C" __global__ void __launch_bounds__(32 * prompt_warps<D>(), 1) NAME(                          \
         const AttnItem* items, const uint32_t* ranges, const AttnRow* rows, const uint32_t* row_ids, \
         const uint32_t* tables, const uint8_t* exact_pool, const uint8_t* conv_pool,                \
         const uint8_t* far_pool, const float* q, const float* gate, float* out, float* st_acc,      \

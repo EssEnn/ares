@@ -917,7 +917,16 @@ impl crate::AttentionKernels<Cuda> for ares_cuda::AttentionKernels {
     }
 
     fn plan_config(&self) -> ares_cuda::PlanConfig {
-        ares_cuda::PlanConfig::for_multiprocessors(self.device().info().multiprocessors)
+        // The shapes this device's kernels hold (fewer on Turing), with the plan of every
+        // class's count of prompt blocks.
+        ares_cuda::PlanConfig {
+            held_vecs: ares_cuda::AttentionKernels::plan_config(self).held_vecs,
+            ..ares_cuda::PlanConfig::for_multiprocessors(self.device().info().multiprocessors)
+        }
+    }
+
+    fn check(&self, geo: &CacheGeometry) -> Result<()> {
+        Ok(ares_cuda::AttentionKernels::check(self, geo)?)
     }
 
     unsafe fn attend(

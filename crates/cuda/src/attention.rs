@@ -319,10 +319,15 @@ pub struct AttentionKernels {
     /// measured at load: [`AttentionKernels::plan_config`].
     prompt_blocks: u32,
     encode_tile_f32: Function,
-    /// The attention kernels by head size and shape.
+    /// The attention kernels by head size and shape, those that fit the device.
     attend: Vec<(u32, AttnShape, Function)>,
-    /// The prompt kernels that compute the scores in integers, by head size.
+    /// The prompt kernels that compute the scores in integers, by head size, where they fit.
     prompt_int: Vec<(u32, Function)>,
+    /// Whether the kernels take their Turing paths here ([`DeviceInfo::turing_paths`]), whose
+    /// layouts differ ([`AttnShape::layout`]).
+    turing: bool,
+    /// [`PlanConfig::held_vecs`] of this device.
+    held_vecs: [[u32; 5]; 2],
     /// The direct kernels by head size and the vectors their registers hold.
     direct: Vec<(u32, u32, Function)>,
     merge: Vec<(u32, Function)>,
@@ -511,31 +516,43 @@ impl AttentionKernels {
             }
             None => Module::load(device, IMAGE)?,
         };
+        let (turing, limit) =
+            (device.info().turing_paths(), device.info().max_shared_per_block_optin);
         let mut attend = Vec::new();
         let mut merge = Vec::new();
         let mut prompt_int = Vec::new();
-        for d in [256u32, 128] {
-            for shape in AttnShape::ALL {
+        let mut held_vecs = [[0; 5]; 2];
+        for (i, d) in [256u32, 128].into_iter().enumerate() {
+            for (s, shape) in AttnShape::ALL.into_iter().enumerate() {
+                // A shape whose kernel does not fit the shared memory of a block (Turing at a
+                // head size of 256: Decode48 and Wide64) is not launched: the planner cuts its
+                // items into those of a smaller shape.
+                held_vecs[i][s] = shape.vecs_held(d, turing, limit);
+                if held_vecs[i][s] == 0 {
+                    continue;
+                }
                 let f = module.function(&shape.kernel_name(d))?;
-                f.allow_dynamic_shared(shape.smem_bytes(d))?;
+                f.allow_dynamic_shared(shape.smem_bytes(d, turing))?;
                 attend.push((d, shape, f));
             }
             merge.push((d, module.function(&format!("ares_attn_merge_d{d}"))?));
-            let f = module.function(&format!("ares_attn_d{d}_p128i"))?;
-            f.allow_dynamic_shared(AttnShape::Prompt128.smem_bytes(d))?;
-            prompt_int.push((d, f));
+            if AttnShape::integer_prompt_fits(d, turing, limit) {
+                let f = module.function(&format!("ares_attn_d{d}_p128i"))?;
+                f.allow_dynamic_shared(AttnShape::prompt_smem_bytes(d, turing, true))?;
+                prompt_int.push((d, f));
+            }
         }
         // The blocks of the prompt kernel that run at once (`PlanConfig::prompt_blocks`), from
         // this device's registers and shared memory: the fewest any of its variants holds on a
         // multiprocessor. None is a device the prompt kernel cannot run on.
         let mut prompt_per_sm = u32::MAX;
         let prompts = attend.iter().filter(|(_, s, _)| *s == AttnShape::Prompt128);
-        for (d, f) in prompts.map(|(d, _, f)| (d, f)).chain(prompt_int.iter().map(|(d, f)| (d, f)))
-        {
-            let held = f.blocks_per_multiprocessor(
-                AttnShape::Prompt128.threads(),
-                AttnShape::Prompt128.smem_bytes(*d),
-            )?;
+        let prompts = prompts.map(|(d, _, f)| (*d, f, AttnShape::Prompt128.smem_bytes(*d, turing)));
+        let integer =
+            prompt_int.iter().map(|(d, f)| (*d, f, AttnShape::prompt_smem_bytes(*d, turing, true)));
+        for (d, f, bytes) in prompts.chain(integer) {
+            let held =
+                f.blocks_per_multiprocessor(AttnShape::Prompt128.threads(d, turing), bytes)?;
             if held == 0 {
                 return Err(Error::Invalid {
                     what: "attention",
@@ -567,6 +584,8 @@ impl AttentionKernels {
             encode_tile_f32: module.function("ares_attn_encode_tile_f32")?,
             attend,
             prompt_int,
+            turing,
+            held_vecs,
             direct,
             merge,
         })
@@ -640,17 +659,42 @@ impl AttentionKernels {
                 }
                 continue;
             }
-            // Converted entries with K quantized: the prompt kernel's scores in integers.
+            // Converted entries with K quantized: the prompt kernel's scores in integers, where
+            // that kernel fits the device (else the f16 prompt kernel takes them).
             let integer = *shape == AttnShape::Prompt128 && *direct && geo.k != CacheFormat::F16;
-            let function = if integer {
-                self.prompt_int.iter().find(|(dd, _)| *dd == d).map(|(_, f)| f)
-            } else {
-                self.attend.iter().find(|(dd, s, _)| *dd == d && s == shape).map(|(_, _, f)| f)
-            }
-            .ok_or_else(|| Error::Invalid {
+            let integer = self.prompt_int.iter().find(|(dd, _)| integer && *dd == d);
+            let (function, smem) = match integer {
+                Some((_, f)) => (Some(f), AttnShape::prompt_smem_bytes(d, self.turing, true)),
+                None => (
+                    self.attend.iter().find(|(dd, s, _)| *dd == d && s == shape).map(|(_, _, f)| f),
+                    shape.smem_bytes(d, self.turing),
+                ),
+            };
+            let function = function.ok_or_else(|| Error::Invalid {
                 what: "attention",
-                detail: format!("no kernel for a head size of {d}"),
+                detail: format!(
+                    "no kernel of the shape {shape:?} for a head size of {d} on {} (its kernel \
+                     needs more shared memory than a block of the device may have, and no \
+                     smaller shape holds a row of {} query heads)",
+                    self.device.info().name,
+                    geo.q_per_kv
+                ),
             })?;
+            // A plan made for other shapes than this device's (on Turing some hold fewer
+            // vectors) would leave the vectors past the kernel's out.
+            let held = self.held_vecs[usize::from(d != 256)]
+                [AttnShape::ALL.iter().position(|s| s == shape).unwrap_or(0)];
+            if vecs > held {
+                return Err(Error::Invalid {
+                    what: "attention plan",
+                    detail: format!(
+                        "an item of {vecs} query vectors in the shape {shape:?}, which holds \
+                         {held} at a head size of {d} on {}: a plan is to be made with \
+                         AttentionKernels::plan_config",
+                        self.device.info().name
+                    ),
+                });
+            }
             let args = Args::new()
                 .ptr(plan.items.offset(*first as u64 * 48))
                 .ptr(plan.ranges)
@@ -667,14 +711,14 @@ impl AttentionKernels {
                 .ptr(st_lse)
                 .u64(geo.config())
                 .f32(scale * std::f32::consts::LOG2_E)
-                .u32(shape.rawcap(d));
+                .u32(shape.rawcap(d, self.turing));
             // SAFETY: the caller's contract.
             unsafe {
                 function.launch(
                     stream,
                     [*count as u32, 1, 1],
-                    [shape.threads(), 1, 1],
-                    shape.smem_bytes(d),
+                    [shape.threads(d, self.turing), 1, 1],
+                    smem,
                     args,
                 )?;
             }
@@ -722,8 +766,37 @@ impl AttentionKernels {
     pub fn plan_config(&self) -> PlanConfig {
         PlanConfig {
             prompt_blocks: self.prompt_blocks,
+            held_vecs: self.held_vecs,
             ..PlanConfig::for_multiprocessors(self.device.info().multiprocessors)
         }
+    }
+
+    /// Refuses a geometry some of whose rows no kernel of this device holds
+    /// ([`PlanConfig::unheld`]: on Turing at a head size of 256, more than 16 query heads a KV
+    /// head), so that a model the device cannot attend for is refused when its attention opens,
+    /// with the shape and the device named, and not by `attend` at its first step.
+    pub fn check(&self, geo: &CacheGeometry) -> Result<()> {
+        let Some(shape) = self.plan_config().unheld(geo.head_dim, geo.q_per_kv) else {
+            return Ok(());
+        };
+        Err(Error::Invalid {
+            what: "attention",
+            detail: format!(
+                "{} cannot attend for {} query heads a KV head at a head size of {}: their rows \
+                 go to the shape {shape:?}, which holds {} vectors on this device{}, and no \
+                 smaller shape holds a row",
+                self.device.info().name,
+                geo.q_per_kv,
+                geo.head_dim,
+                self.held_vecs[usize::from(geo.head_dim != 256)]
+                    [AttnShape::ALL.iter().position(|s| *s == shape).unwrap_or(0)],
+                if self.turing {
+                    " (the Turing paths' 64 KiB of shared memory per block)"
+                } else {
+                    ""
+                },
+            ),
+        })
     }
 
     /// Appends the K and V rows of a step. `rows[i]` says where row `i` goes;
