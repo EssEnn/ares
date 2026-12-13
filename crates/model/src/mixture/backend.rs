@@ -44,6 +44,19 @@ pub trait MixtureGpu: SlotMemory {
     /// ([`MixtureGpu::route_between`]).
     const EXCHANGE: bool;
 
+    /// Whether the attention reads K and V where they lie in page-locked RAM (the far pool,
+    /// `blocks/far.rs`, [`Options::near_pages`](super::Options::near_pages)); where not, the K
+    /// and V of every page lie in VRAM.
+    const KV_IN_RAM: bool;
+
+    /// Whether a DFlash drafter runs on devices of this backend (the MTP block runs on both).
+    const DFLASH: bool;
+
+    /// Whether the backend has the many-row expert kernels (`ExpertRowKernels`) a step of more
+    /// than `MAX_BATCH` rows takes; where not, every step takes at most that many rows and a
+    /// prompt goes through the decode kernels a step at a time.
+    const EXPERT_ROWS: bool;
+
     /// The kernels of [`Q4`] on `device`.
     #[doc(hidden)]
     fn q4(device: &Self::Device) -> Result<Q4<Self>, ModelError>;
@@ -63,10 +76,6 @@ pub trait MixtureGpu: SlotMemory {
 
     /// How the devices of `devices` reach each other's memory.
     fn route_between(devices: &[Self::Device]) -> Result<Route, ModelError>;
-
-    /// Whether `n` devices of this backend may split the model by layers; refused by name
-    /// where that is not held to the reference.
-    fn split_by_layers(n: usize) -> Result<(), ModelError>;
 
     /// Lets `device` write into `peer`'s memory.
     fn enable_peer_access(device: &Self::Device, peer: &Self::Device) -> Result<(), ModelError>;
@@ -130,6 +139,9 @@ impl MixtureGpu for Cuda {
     const READS_IN_RAM: bool = true;
     const PAGEABLE_COPIES: bool = true;
     const EXCHANGE: bool = true;
+    const KV_IN_RAM: bool = true;
+    const DFLASH: bool = true;
+    const EXPERT_ROWS: bool = true;
 
     fn open_cuda(
         model: &Qwen4Exp<Self>,
@@ -168,10 +180,6 @@ impl MixtureGpu for Cuda {
 
     fn route_between(devices: &[ares_cuda::Device]) -> Result<Route, ModelError> {
         Ok(Route::between(devices)?)
-    }
-
-    fn split_by_layers(_n: usize) -> Result<(), ModelError> {
-        Ok(())
     }
 
     fn enable_peer_access(
@@ -227,6 +235,12 @@ impl MixtureGpu for Vulkan {
     const PAGEABLE_COPIES: bool = false;
     // The exchange's kernels and a route into a peer's memory are not built on Vulkan (#42).
     const EXCHANGE: bool = false;
+    // Vulkan's attention has no far pool (`ares_vulkan` refuses one by name).
+    const KV_IN_RAM: bool = false;
+    // DFlash's kernels are CUDA's.
+    const DFLASH: bool = false;
+    // `ares_gpu::NoExpertRows`: refused by name at load.
+    const EXPERT_ROWS: bool = false;
 
     fn open_cuda(
         _model: &Qwen4Exp<Self>,
@@ -277,19 +291,6 @@ impl MixtureGpu for Vulkan {
         ))
     }
 
-    fn split_by_layers(n: usize) -> Result<(), ModelError> {
-        if n < 2 {
-            return Ok(());
-        }
-        // With the RTX 4070 before the RTX 3060 the second device's attention layers differ
-        // from the reference once a step's rows select among blocks (`qwen4exp_device`,
-        // chunk F's hand-back); the other order holds to it.
-        Err(invalid(
-            "the mixture's split by layers over Vulkan devices is not held to the reference \
-             yet: open the model on one Vulkan device",
-        ))
-    }
-
     fn enable_peer_access(
         _device: &ares_vulkan::Device,
         _peer: &ares_vulkan::Device,
@@ -298,13 +299,14 @@ impl MixtureGpu for Vulkan {
     }
 
     fn mapped_pinned(
-        _device: &ares_vulkan::Device,
-        _len: usize,
+        device: &ares_vulkan::Device,
+        len: usize,
     ) -> Result<(ares_vulkan::PinnedBuffer, DevicePtr), ModelError> {
-        Err(invalid(
-            "page-locked memory that a Vulkan device writes in place is not built for the \
-             mixture (the exchange's mailbox, the MTP block's kept rows)",
-        ))
+        // Host-visible memory of the device that the host maps, read and written by the kernels
+        // over the bus at its device address.
+        let buffer = ares_vulkan::PinnedBuffer::for_device(device, len)?;
+        let at = DevicePtr::NULL.offset(buffer.device_ptr(device)?.as_raw());
+        Ok((buffer, at))
     }
 
     type Escape = ();

@@ -234,9 +234,6 @@ pub(crate) fn view(
         let found = outlook::dense(&gguf, options, &machine.devices).map_err(said)?;
         Ok(dense_view(named, quant, &found))
     } else {
-        if machine.backend == Backend::Vulkan {
-            return Err(format!("{} does not run on Vulkan yet", named.title));
-        }
         // What the block keeps on the device besides the experts' slots: its tensors but its
         // experts' (which are in the tiers), and its pools and buffers.
         let gguf = hollow(false)?;
@@ -244,7 +241,14 @@ pub(crate) fn view(
             if drafts { block_on_device(named, quant) + outlook::drafter_rows(&gguf) } else { 0 };
         // The context follows the RAM: the plan is made with the RAM the engine would have.
         let options = LoadOptions { ram: Some(engine_ram(options, machine)), ..options.clone() };
-        let found = outlook::experts(&gguf, &options, &machine.devices, machine.peers, drafter);
+        let found = outlook::experts(
+            &gguf,
+            &options,
+            &machine.devices,
+            machine.peers,
+            drafter,
+            machine.backend,
+        );
         Ok(match found {
             Ok(found) => expert_view(quant, &found, &options, machine),
             Err(LoadError::NoRoom(why)) => without(quant, None, format!("does not fit: {why}")),
@@ -743,13 +747,13 @@ mod tests {
     }
 
     #[test]
-    fn through_vulkan_the_dense_model_alone_runs() {
+    fn through_vulkan_the_dense_model_and_the_mixture_run() {
         let vulkan =
             Machine { backend: Backend::Vulkan, ..machine(vec![rtx_4060_ti(0)], false, 62) };
         assert!(of(MODEL, &vulkan).quant.is_some());
+        // The mixture on one Vulkan device, its K and V in VRAM.
         let found = of(MIXTURE, &vulkan);
-        assert_eq!(found.quant, None);
-        assert!(found.why.contains("does not run on Vulkan yet"), "{}", found.why);
+        assert!(found.quant.is_some(), "{}", found.why);
     }
 
     #[test]

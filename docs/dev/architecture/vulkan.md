@@ -528,7 +528,12 @@ GPU that CUDA 13 does not run on.
   a machine without `nvcc` builds the server for Vulkan.
 - No direct route between the two cards works on this driver: an exported
   allocation is imported by the other card without an error and carries no
-  data. Sums go through host pages that both cards import, at the speed of
+  data. The import is memory the importer already holds for something else:
+  the probe that tells such an import apart (`Shared::exported`) wrote through
+  it until chunk F2 and so wrote 256 bytes into whatever lay there (a
+  mixture's dense weights under a split by layers, which then differed from
+  the reference); the owner writes and the importer reads now. Sums go
+  through host pages that both cards import, at the speed of
   CUDA's host route (55 against 47 µs for 10240 values; CUDA's peer route
   takes 18). Direct routes are built and untested for lack of hardware.
 - The NVIDIA driver (615.78) has crashed at process exit in both
@@ -607,18 +612,46 @@ cards and APUs, other integrated GPUs).
 device with the kernels above. What holds on Vulkan today: one device; steps of up to eight
 rows (`Options::max_rows` is `MAX_BATCH` by default; a wider step loads `ExpertRowKernels`,
 which Vulkan refuses by name), so a prompt goes through the decode kernels eight rows at a
-time; every expert in a slot in VRAM (`feed::check_resident` refuses by name a store with
-fewer slots than experts on a device whose handoff is not `Device`); the partial states of the
+time; experts beyond VRAM, handed over by a split of the step at each layer's experts (chunk
+F2, #214): the part enqueues a decode layer up to the launch of its routed experts (the router,
+the copies of its record and rows to the host, the shared expert: `Part::enqueue_layer_held`),
+submits it, and the host serves the store until the record is followed and every expert it
+misses is handed over (`ExpertStore::misses_handed`: uploaded with its table entry enqueued, or
+computed on the CPU and its sums sent); the part's stream then waits for the store's upload
+stream and its stream of replies (`Slots::hand_over`) and the experts are enqueued
+(`Flow::enqueue_layer`), so the kernels' one poll finds every pick in a slot or claimed and
+summed. The CPU's share of the misses takes part as on CUDA (the cost model's split). A device
+whose handoff is `Gate` (unified memory) splits too for now; the gate (the host writing the
+misses into memory the device reads) is not built. Held to a run with every expert in a slot
+by `experts_uploaded_for_a_step_change_nothing_on_vulkan` (the same bits) and
+`experts_computed_on_the_cpu_change_nothing_on_vulkan`; the partial states of the
 attention plans sized for Vulkan's planner, measured once per device and process
 (`MixtureGpu::frame_plan`), so the placement, the runtime's declared sizes and the part count
-the same. Refused by name: the exchange of devices on every layer (a tensor split; two devices
-by default split by layers), the split by layers over Vulkan devices (with the RTX 4070 before
-the RTX 3060 the second device's attention layers differ from the reference once a step's rows
-select among blocks; the other order holds to it), mapped page-locked memory (the MTP block's
-kept rows, the mailbox), K and V beyond VRAM, the image tower. Not built: the handoff of missing experts (split at the
-layer on discrete cards, host gate on unified memory, #214) and the server's load of a mixture
-on Vulkan. Held to the reference by `qwen4exp_device`'s
-`every_layer_matches_the_reference_on_vulkan`.
+the same. The split by layers over Vulkan devices holds to the reference in both orders of the
+RTX 4070 and RTX 3060 and with the bounds at every layer from 1 to 4
+(`every_layer_matches_the_reference_on_vulkan_devices_split_by_layers`; the difference of
+chunk F was the mesh's probe, see the mesh above). Refused by name: the exchange of devices on
+every layer (a tensor split; two devices by default split by layers), K and V beyond VRAM, the
+image tower. The
+MTP block's kept rows of the embedding table lie in host-visible memory of the device that the
+host maps and the kernels read over the bus at its device address (`MixtureGpu::mapped_pinned`,
+`PinnedBuffer::for_device` and `PinnedBuffer::device_ptr`, chunk F2); a link leaves out a pick
+without a slot as on CUDA, so it needs no handoff of misses. Held to the reference's chain
+link by link on one device (`qwen4exp_runtime`'s
+`the_mtp_block_drafts_what_the_reference_drafts_on_vulkan`). Not built: the host gate on
+unified memory (#214).
+
+*The server's load* (`load/qwen4exp.rs`, chunk F2) is generic over the backend (`load_on`):
+one Vulkan device, or several split by layers (the default where several are held; `--split
+tensor` refused by name; the plan by numbers splits by layers too, with no peer route), steps of up to `MAX_BATCH` rows (`MixtureGpu::EXPERT_ROWS`
+false: `--ubatch-size` or `--batch-size` above it refused by name), the K and V of every page in
+VRAM beside the indexer's keys (`MixtureGpu::KV_IN_RAM` false: the context plan fits them above
+the slots' floors, `Planning::context_in_vram`), the MTP block as on CUDA, and no DFlash drafter
+(`MixtureGpu::DFLASH` false: `--drafters dflash` refused by name). The plan by numbers (`outlook`, `ares setup`'s recommendation) plans the
+same. The 35B on the RTX 4070 through Vulkan: [qwen4-35b-vulkan.md](../experiments/qwen4-35b-vulkan.md).
+Held to the reference by `qwen4exp_device`'s `every_layer_matches_the_reference_on_vulkan`; the
+server by `real_qwen4`'s `qwen4_35b_answers_on_vulkan_devices` (one device and two split by
+layers) and `qwen4_35b_drafts_with_its_block_on_one_vulkan_device`.
 
 **The fused read of a stream mixer** (`Q4Kernels::read_down`, `read_up`, `shaders/q4_read_down.comp`,
 `q4_read_up.comp`): CUDA's two launches with their arguments, less the exchange with a peer
