@@ -14,6 +14,8 @@ The code is cleaned up into a mixture pipeline and a dense pipeline, each for ev
 
 Vulkan comes with it: the rebuild puts the mixture pipeline on the GPU interface, where the mixture's Vulkan kernels already are. Both pipelines share one exchange between cards: direct writes where the cards have peer access, page-locked host memory where they do not. So a mixture can share every layer over two cards without peer access too, where the measurement at load says it pays.
 
+The rebuild also lays the ground for several models at once (#120): the cards get roles measured at load, the expert cache becomes one pool that more than one mixture can draw from, and a load is planned against what the models already loaded hold. The rule by which the pool is shared between models follows with #211 ("Memory", below).
+
 - **For Qwen4-27B:** #254 an indexer of 16 heads of 256, if the released model keeps transformers' default.
 - **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards.
 
@@ -97,7 +99,7 @@ The mixture models come to Vulkan with step 1: their shaders exist, the kernels 
 
 ## 7. Server and features
 
-- **Models and loading:** #120 several models at once, with no reload between them; for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
+- **Models and loading:** #120 several models at once, with no reload between them (its frame comes with step 1); for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
 - **Parallel requests:** #286 a context limit for a single request, so one request cannot take the whole context; #287 the reply tells how much context the request has left, so an agent can set its compaction threshold.
 - **Tools and grammars:** #33, #142, #141.
 - **Logs:** #86 progress in the log.
