@@ -123,6 +123,10 @@ pub(super) fn load(
         config.n_ctx,
     );
     let asked = Asked::read(&gguf, &config, options, false)?;
+    // The tiers of experts of every mixture the server loads are one pool: the log says who
+    // holds what of it.
+    ares_runtime::expert_store::ExpertPool::system()
+        .on_log(Arc::new(|line| tracing::info!("{line}")));
 
     // The devices, and how the model is spread over them.
     let on = hold_and_spread(options, &asked)?;
@@ -327,7 +331,7 @@ where
         ),
     }
     let gone = model.gone();
-    Ok(Loaded::new(runtime, name, held, budget.ram).waiting_for(gone))
+    Ok(Loaded::new(runtime, name, held, budget.takes(site)).waiting_for(gone))
 }
 
 /// What the operator asked for, read and checked before a device is touched.

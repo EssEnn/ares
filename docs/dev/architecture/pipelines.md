@@ -359,10 +359,28 @@ green; a step that moves code changes no arithmetic and no order of launches.
     mixture; K and V beyond VRAM for the dense (by measurement at load); the tensor split for
     the mixture's dense parts, if a measurement says it pays.
 13. **#49**: the transit sizing into the expert store (done: `StoreConfig::plan_transit`, which
-    the mixture calls with its layout of the experts), the store's running means (measured),
-    the conductor's large functions.
+    the mixture calls with its layout of the experts), the store's running means (done: one
+    `Mean`, `expert_store/mean.rs`, a plain average of its first ten samples and a tenth for each
+    later one; the reads ahead and the price of a demand read took a tenth from the start;
+    measuring the first requests after a cold start is owed), the expert store as one pool for
+    several models (done, #120's frame: `expert_store/pool.rs`; slot classes per model, the
+    hot set from the usage profile as each model's floor, the rest by the models' heat on one
+    clock, what a model holds above an even share on loan from the others; one model gets what
+    it got before),
+    the conductor's large functions (`step` in named parts: done; *left*: `write_record`, whose
+    `RecordWriter` borrows the executor's record for the whole loop, so a split moves the
+    record buffer out of `Exec` first; `docs/OPEN.md`).
 14. **The server's load**: one load per pipeline, the phases written once
-    (`server/src/load/`).
+    (`server/src/load/`; *left*: the two loads, `load/dense.rs` and `load/qwen4exp.rs`, share
+    their pieces, `hold_devices`, `chat_options`, `Budget::of`, `start::start`, `log_started`,
+    but no common skeleton of phases is written; `docs/OPEN.md`). A load planned against what the loaded models hold (done, #120's
+    first step: the loaded mixtures' tiers make room on the load's devices down to their hot
+    sets before it plans, `VramWatch::make_room`; slots planned for more than is free map the
+    rest as the other tiers give it up, `DeviceRegion::within`; models without a part of
+    their own share the server's RAM limit, `Machine::set_cap`); two mixtures loaded at once
+    in one process, sharing the pool and answering in turn with no load between
+    (`server/tests/real_two_mixtures.rs`). The rule across models by value per byte is
+    chunk I's.
 
 ### Qwen4 dense
 

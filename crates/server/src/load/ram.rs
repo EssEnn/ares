@@ -89,6 +89,18 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
+    /// What the model takes of the server's limit (`Unit::ram`): its limit, or where it shares
+    /// the server's limit with others ([`Site::shared`]) what it locks to run, its prompt
+    /// cache's floor included, and the ordinary memory of the prompt cache's buffers to SSD;
+    /// with that ordinary memory alone (`Unit::ordinary`), which is outside the engine's
+    /// page-locked books.
+    pub fn takes(&self, site: &Site) -> (u64, u64) {
+        match site.shared {
+            Some(_) => (self.required + self.floor + self.transit, self.transit),
+            None => (self.ram, 0),
+        }
+    }
+
     /// The budget of `model` for `parallel` sequences at `site`, with the
     /// limit and the prompt cache's directory of `options`. Of the model's
     /// page-locked memory, `table` is its token embedding table and `tower`
@@ -328,6 +340,17 @@ fn ram_limit_of(
             .to_owned(),
     };
     let (ram, why_ram) = match options.ram {
+        Some(ram) if site.shared.is_some() => (
+            ram,
+            format!(
+                "{} of the server's limit (what the parts that models name leave), shared \
+                 with the loaded models that name no part of their own: the engines hold no \
+                 more than it together, and {} of it is left beside what the others lock to \
+                 run; {follows}",
+                Bytes(site.shared.unwrap_or(ram)),
+                Bytes(ram)
+            ),
+        ),
         Some(ram) if site.ram_is_rest => {
             (ram, format!("what the server's limit has left next to the loaded models; {follows}"))
         }

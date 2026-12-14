@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use ares_core::Ledger;
 use ares_gpu::{ENTRY_CELLS, MAX_BATCH};
 use ares_runtime::expert_store::{
-    ExpertStore, HostRegion, PIECE, RamShrink, Serve, Slots, StoreError, StorePlan, VRAM_PIECE,
-    VramShrink,
+    ExpertPool, ExpertStore, HostRegion, PIECE, Place, RamShrink, Serve, SlotMemory, Slots,
+    StoreError, StorePlan, VRAM_PIECE, VramShrink,
 };
 use ares_runtime::{DeviceContext, DeviceModel, Model, ModelError, PinnedRam};
 
@@ -45,6 +45,9 @@ pub(super) struct Build<B: MixtureGpu = Cuda> {
     /// Per part: the VRAM it has left for slots after its dense parts and the
     /// store's tables, what it tells its peer, and its route records.
     room: Vec<u64>,
+    /// Per device: of the room, what is free now (the rest is what the other models' tiers
+    /// hold above their hot sets, which the slots take as it comes free).
+    now: Vec<u64>,
     peers: Vec<Peer>,
     boards: Vec<Option<Arc<Board<B>>>>,
     /// Per part: its device, which the pools of slots of the others let write
@@ -95,6 +98,7 @@ impl<B: MixtureGpu> Build<B> {
     pub(super) fn new(n: usize) -> Self {
         Self {
             room: vec![0; n],
+            now: vec![0; n],
             peers: vec![Peer::default(); n],
             boards: vec![None; n],
             devices: vec![None; n],
@@ -167,8 +171,16 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
         };
         let dflash_embedding = self.open_dflash(&mut part, index, &mut cx)?;
 
-        // The room each device has left decides the slots of the store.
-        let room = open::slot_room(cx.ledger.free(), &self.layout, c, &self.opts);
+        // The room each device has left decides the slots of the store, with what the tiers of
+        // the other models in the pool of the process's expert tiers hold there above their
+        // hot sets (`ares_runtime::expert_store::ExpertPool`): the slots' range is planned for
+        // it, its memory is taken as they give it up. Free now is what the slots start with.
+        let now = open::slot_room(cx.ledger.free(), &self.layout, c, &self.opts);
+        let obtainable = match <B as SlotMemory>::PIECES {
+            true => ExpertPool::system().above_floors(Place::Device(cx.device.ordinal())),
+            false => 0,
+        };
+        let room = open::slot_room(cx.ledger.free() + obtainable, &self.layout, c, &self.opts);
         if let Some(tensor) = &self.placement.tensor {
             part.take_route(tensor.route)?;
         }
@@ -185,6 +197,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
                 }
                 build.plans[index] = Some(plan);
                 build.room[index] = room;
+                build.now[index] = now;
                 build.peers[index] = peer;
                 build.boards[index] = Some(board);
                 build.devices[index] = Some(cx.device.clone());
@@ -195,11 +208,15 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
         )?;
 
         // The slots of this device; the last to arrive builds the store.
-        let (pools, devices) = {
+        let (pools, devices, now) = {
             let build = self.meeting.lock();
             let planned = build.value.plan.as_ref().ok_or_else(|| invalid("no plan was made"))?;
             let devices: Vec<B::Device> = build.value.devices.iter().flatten().cloned().collect();
-            (planned.plan.device_pools(index), devices)
+            let now = match build.value.now[index] < build.value.room[index] {
+                true => build.value.now[index],
+                false => u64::MAX,
+            };
+            (planned.plan.device_pools(index), devices, now)
         };
         let mut pinned = Ledger::new("pinned RAM (booked by the engine)", u64::MAX / 2);
         let rows = o.max_rows.min(MAX_BATCH);
@@ -213,6 +230,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
             layout,
             self.opts.serve,
             rows,
+            now,
         )?;
         self.meeting.meet(
             n,
@@ -542,6 +560,12 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
             open::open_feed(store, boards, &self.placement, layout, c, &self.opts, device)?;
         build.prune_mask = mask;
         let ordinals: Vec<u32> = build.devices.iter().flatten().map(|d| d.ordinal()).collect();
+        // The tiers are the model's part of the pool of the process's expert tiers: the
+        // watches over the machine's and the devices' memory divide what all the tiers may hold
+        // by its rule.
+        let seat = ExpertPool::system().join(&self.text.name, feed.store.slot_classes(&ordinals));
+        feed.store.join_pool(seat.clone(), ordinals.clone());
+        ram.join_pool(seat.clone());
         if let Some(log) = self.log.clone() {
             let vram_log = log.clone();
             feed.store.on_shrink(Box::new(move |shrink| log(&shrink_line(&shrink))));
@@ -565,6 +589,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
             pass_sizes: std::mem::take(&mut build.pass_sizes),
             far: build.far.iter().flatten().chain(&build.mtp_far).cloned().collect(),
             ordinals,
+            seat: Some(seat),
             worker_lag: self.opts.worker_lag,
             ..Flow::new(feed, ngram, n, self.opts.stall, o.own_rows(), used, ram.clone())
         });

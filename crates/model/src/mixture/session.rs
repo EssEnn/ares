@@ -433,6 +433,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
                 &layout,
                 model.serve,
                 model.part.max_rows.min(MAX_BATCH),
+                u64::MAX,
             )?);
         }
         // The tools' sessions keep no limit of page-locked memory beyond their ledger's
@@ -785,6 +786,11 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
             end_store,
             store,
         };
+        // A sequence the step could not compute as asked ends with its error here: the session
+        // has no conductor to end it alone.
+        if let Some(fault) = self.flow.lock_feed().take_faults().into_iter().next() {
+            return Err(Error::invalid(fault.message));
+        }
         Ok(())
     }
 

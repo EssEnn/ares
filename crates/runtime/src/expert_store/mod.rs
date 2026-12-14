@@ -80,7 +80,9 @@ mod elastic;
 mod far;
 mod fill;
 mod hybrid;
+mod mean;
 mod near;
+mod pool;
 mod profile;
 mod region;
 mod scratch;
@@ -90,6 +92,7 @@ mod vram;
 mod windows;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
 
 use ares_core::LedgerError;
@@ -104,6 +107,7 @@ use elastic::{Layout, Pieces};
 pub use fill::{FillOrder, FillPace, FillStats, FillTier, TierFill};
 pub use hybrid::{CostModel, ExpertTypes, Miss, Serve, WideCpu, WidePick};
 pub use near::{ExpertNeighbours, NEAR_FORMAT, Near};
+pub use pool::{Claim, ExpertPool, Held, Place, PoolSeat, SlotClass, divide};
 pub use profile::{ExpertProfile, Ignored, PROFILE_FORMAT, ProfileKey};
 pub use region::{HostRegion, Locker, PIECE, Released};
 pub use scratch::ScratchLoan;
@@ -146,6 +150,10 @@ pub enum StoreError {
 fn part_key(read: u64, part: usize) -> u64 {
     read * 4 + part as u64
 }
+
+/// What a demand read from the file is taken to cost, in milliseconds, before the store has
+/// timed one.
+const READ_MS_GUESS: f64 = 3.0;
 
 /// The read that the reader's key `key` is a part of ([`part_key`]).
 fn read_of(key: u64) -> u64 {
@@ -237,6 +245,13 @@ impl StoreConfig {
     /// ([`StoreConfig::vram_reserve`]).
     pub const VRAM_RESERVE: usize = 8;
 
+    /// How heat ages unless a store is told otherwise ([`StoreConfig::heat_decay`],
+    /// [`StoreConfig::decay_every`]): times 0.9 every 32 steps, so half of it is from the last
+    /// 210 steps or so. The pool of the process's tiers ages the heat of its models the same
+    /// way (`pool.rs`).
+    pub const HEAT_DECAY: f32 = 0.9;
+    pub const DECAY_EVERY: u64 = 32;
+
     /// The rules the engine uses, for steps of up to `max_rows` rows of
     /// `top_k` experts and the given budgets.
     pub fn new(max_rows: u32, top_k: u32, vram_bytes: Vec<u64>, ram_bytes: u64) -> Self {
@@ -247,8 +262,8 @@ impl StoreConfig {
             ram_bytes,
             vram_reserve: Self::VRAM_RESERVE,
             read_lanes: 8,
-            heat_decay: 0.9,
-            decay_every: 32,
+            heat_decay: Self::HEAT_DECAY,
+            decay_every: Self::DECAY_EVERY,
             rebalance_every: 256,
             transit_slots: Vec::new(),
             staging_slots: 0,
@@ -658,8 +673,8 @@ pub struct ExpertStore<D: SlotDevice> {
     /// The running step's windows that verify drafts, and the rows left.
     windows: windows::Windows,
     /// What a read from the file that a step waits for takes, in
-    /// milliseconds: a mean that follows the reads.
-    read_ms: f64,
+    /// milliseconds: a mean that follows the reads ([`READ_MS_GUESS`] before the first).
+    read_ms: mean::Mean,
     /// The read-ahead of predicted picks of the running step and its bounds.
     ahead: ahead::Ahead,
     /// Per device, the VRAM its slots have lent (`scratch.rs`).
@@ -670,6 +685,9 @@ pub struct ExpertStore<D: SlotDevice> {
     /// The pieces of the VRAM tier's pools and what the tier may hold (`vram.rs`).
     vram_pieces: vram::VramPieces,
     on_vram_shrink: Option<Box<dyn FnMut(VramShrink) + Send>>,
+    /// The store's model in the pool of the process's expert tiers, and the driver's
+    /// ordinals of the store's devices (`pool.rs`).
+    seat: Option<(Arc<PoolSeat>, Vec<u32>)>,
 }
 
 impl<D: SlotDevice> std::fmt::Debug for ExpertStore<D> {
@@ -1071,13 +1089,14 @@ impl<D: SlotDevice> ExpertStore<D> {
             transit: Transit::new(transit),
             pieces,
             windows: windows::Windows::default(),
-            read_ms: 3.0,
+            read_ms: mean::Mean::default(),
             ahead: ahead::Ahead::new(&layers, &reader),
             scratch: devices.iter().map(|_| None).collect(),
             stats: StoreStats::default(),
             on_shrink: None,
             vram_pieces: vram::VramPieces::default(),
             on_vram_shrink: None,
+            seat: None,
             block,
             config,
             map,
@@ -1090,7 +1109,7 @@ impl<D: SlotDevice> ExpertStore<D> {
             heat,
         };
         store.settle_pieces()?;
-        store.settle_vram_pieces();
+        store.settle_vram_pieces()?;
         Ok(store)
     }
 
@@ -1402,11 +1421,17 @@ impl<D: SlotDevice> ExpertStore<D> {
             self.shrink_vram(device, elastic::STEP_WAIT)?;
         }
         if self.learning
+            && let Some((seat, _)) = &self.seat
+        {
+            seat.stepped();
+        }
+        if self.learning
             && self.config.decay_every > 0
             && self.step.is_multiple_of(self.config.decay_every)
         {
             self.heat.decay();
             self.worth_stale.fill(true);
+            self.tell_floors();
         }
         if self.config.rebalance_every > 0 && self.step.is_multiple_of(self.config.rebalance_every)
         {
@@ -1471,7 +1496,7 @@ impl<D: SlotDevice> ExpertStore<D> {
                 if op.demand {
                     let ms = op.since.elapsed().as_secs_f64() * 1e3;
                     self.stats.demand_read_ms += ms;
-                    self.read_ms += 0.1 * (ms - self.read_ms);
+                    self.read_ms.add(ms);
                 }
             }
         }
@@ -1630,10 +1655,17 @@ impl<D: SlotDevice> ExpertStore<D> {
             return;
         }
         let vram = &self.vram.sets[layer];
+        let beyond = &self.beyond;
         let worth = self.ram_worth.layer_mut(layer);
         worth.copy_from_slice(self.heat.layer(layer));
         for (expert, worth) in worth.iter_mut().enumerate() {
-            if vram.contains(expert as u32) {
+            if beyond.contains_key(&(layer, expert as u32)) {
+                // An expert beyond the range of f16: a wide step gives it to the CPU's share,
+                // which reads it from here whether or not VRAM holds it (#166). Its copy is
+                // worth more than any copy of an expert that VRAM holds, and than an expert
+                // without heat.
+                *worth = worth.max(2.0 * fill::EMPTY_WORTH);
+            } else if vram.contains(expert as u32) {
                 // Below everything VRAM does not hold, and among the copies
                 // the hottest first: VRAM will keep that expert longest, so
                 // its copy here is needed last.
@@ -1685,6 +1717,7 @@ impl<D: SlotDevice> ExpertStore<D> {
             [0, 1, 2].map(|part| unsafe { std::slice::from_raw_parts(parts[part], lens[part]) });
         if let Some(largest) = check(layer, bytes) {
             self.beyond.insert((layer, expert), largest);
+            self.worth_stale[layer] = true;
         }
     }
 

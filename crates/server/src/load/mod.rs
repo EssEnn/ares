@@ -123,7 +123,7 @@ pub(crate) fn short(site: &Site, error: LoadError) -> LoadError {
 
 /// The site of a model that is loaded alone, with the RAM its options name.
 fn alone(options: &LoadOptions) -> Site {
-    Site { beside: false, ram: options.ram, ram_is_rest: false }
+    Site { beside: false, ram: options.ram, ram_is_rest: false, shared: None }
 }
 
 pub(crate) fn refuse(message: impl Into<String>) -> LoadError {
@@ -140,8 +140,11 @@ pub struct Loaded {
     runtime: Arc<Runtime>,
     name: String,
     held: Vec<Held>,
-    /// The most RAM the engine may use.
+    /// The most RAM the engine may use, or what it takes of a limit it shares.
     ram: u64,
+    /// Of `ram`, the ordinary memory the engine holds outside its page-locked books
+    /// ([`Unit::ordinary`]).
+    ordinary: u64,
     /// What every device had free when the model was on it, after the load.
     free_loaded: Vec<u64>,
     /// What says when the parts of the model that hold memory beside the runtime have been
@@ -197,7 +200,12 @@ fn watched(held: &[Held]) -> impl Iterator<Item = &Held> {
 }
 
 impl Loaded {
-    pub(crate) fn new(runtime: Runtime, name: String, held: Vec<Held>, ram: u64) -> Self {
+    pub(crate) fn new(
+        runtime: Runtime,
+        name: String,
+        held: Vec<Held>,
+        (ram, ordinary): (u64, u64),
+    ) -> Self {
         let free_loaded =
             held.iter().map(|h| h.device.mem_info().map_or(h.free, |memory| memory.free)).collect();
         // While the model is served, the watch over the devices' memory looks
@@ -208,7 +216,15 @@ impl Loaded {
         for h in watched(&held) {
             watch.hold(h.device.info());
         }
-        Self { runtime: Arc::new(runtime), name, held, ram, free_loaded, gone: Vec::new() }
+        Self {
+            runtime: Arc::new(runtime),
+            name,
+            held,
+            ram,
+            ordinary,
+            free_loaded,
+            gone: Vec::new(),
+        }
     }
 
     /// The unload waits for these, by name, before it counts what came back: parts of the model
@@ -395,6 +411,10 @@ impl Unit for Loaded {
         self.ram
     }
 
+    fn ordinary(&self) -> u64 {
+        self.ordinary
+    }
+
     fn unload(self: Box<Self>) {
         Loaded::unload(*self);
     }
@@ -468,6 +488,12 @@ impl Loader for DeviceLoader {
 
     fn stop(&self) {
         self.stop.store(true, Ordering::Release);
+    }
+
+    /// The engines of the models that share the server's limit lock no more than `room`
+    /// together; engines with parts of their own are outside it.
+    fn share_room(&self, room: Option<u64>) {
+        ram::machine().set_cap(room);
     }
 }
 
@@ -617,6 +643,8 @@ fn load_until(
         "opened the model file"
     );
     let architecture = architecture.ok_or(LoadError::NoArchitecture)?;
+    // Planned against what the loaded models hold: their tiers of experts make room first.
+    let _holds = make_room_beside(options);
     match architecture.as_str() {
         ares_model::qwen35::config::ARCHITECTURE => {
             dense::load::<ares_model::qwen35::Architecture>(
@@ -644,6 +672,51 @@ fn load_until(
         host::ARCHITECTURE => host::load(options, begun),
         _ => Err(LoadError::Architecture(architecture)),
     }
+}
+
+/// How long a load waits for the loaded models' tiers of experts to make room on a device.
+const ROOM_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A load beside loaded models is planned against what they hold (#120's first step): on every
+/// CUDA device the load may use (`--devices`, or all), the tiers of experts of the loaded
+/// mixtures give up what they hold above their hot sets (`ares_runtime::expert_store`'s pool),
+/// between their steps, the coldest experts first, and the load plans against what the device
+/// then has free. The holds keep them from taking it back until they are dropped, at the end
+/// of the load; then the pool divides the device among the tiers again, by the models' hot sets
+/// and their steps. Vulkan devices have no elastic tiers.
+fn make_room_beside(options: &LoadOptions) -> Vec<ares_runtime::vram::RoomHold> {
+    use ares_runtime::expert_store::{ExpertPool, Place};
+    let pool = ExpertPool::system();
+    if pool.models() == 0 || options.backend == Some(crate::plan::Backend::Vulkan) {
+        return Vec::new();
+    }
+    let ordinals: Vec<u32> = match &options.devices {
+        Some(devices) => devices.clone(),
+        None => ares_cuda::devices()
+            .map_or_else(|_| Vec::new(), |d| d.iter().map(|i| i.ordinal).collect()),
+    };
+    let watch = ares_runtime::vram::VramWatch::system();
+    let mut holds = Vec::new();
+    for ordinal in ordinals {
+        let place = Place::Device(ordinal);
+        let above = pool.above_floors(place);
+        if above == 0 {
+            continue;
+        }
+        let keep = pool.held(place).saturating_sub(above);
+        let begun = Instant::now();
+        let (hold, gave) = watch.make_room(ordinal, keep, ROOM_WAIT);
+        tracing::info!(
+            "plan: the tiers of experts of the loaded models gave {} of CUDA{ordinal} for this \
+             load in {:.1} s (they keep their hot sets, {}); the load is planned against what is \
+             free then",
+            Bytes(gave),
+            begun.elapsed().as_secs_f64(),
+            Bytes(keep),
+        );
+        holds.push(hold);
+    }
+    holds
 }
 
 /// Whether `gguf` is a `qwen4exp` file whose layers have no experts: the dense pipeline's
