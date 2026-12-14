@@ -14,7 +14,7 @@ The code is cleaned up into a mixture pipeline and a dense pipeline, each for ev
 
 Vulkan comes with it: the rebuild puts the mixture pipeline on the GPU interface, where the mixture's Vulkan kernels already are. Both pipelines share one exchange between cards: direct writes where the cards have peer access, page-locked host memory where they do not. So a mixture can share every layer over two cards without peer access too, where the measurement at load says it pays.
 
-The rebuild also lays the ground for several models at once (#120): the cards get roles measured at load, the expert cache becomes one pool that more than one mixture can draw from, and a load is planned against what the models already loaded hold. The rule by which the pool is shared between models follows with #211 ("Memory", below).
+The rebuild also lays the ground for several models at once (#120). The cards already get roles measured at load. The expert cache is now one pool that every loaded mixture draws from, and a second mixture can load beside the first under one RAM limit: the models already loaded give back what they hold beyond their hottest experts. Next in this step comes one placement by value for each byte of VRAM and RAM (#211), which also decides how the pool is shared between models. With it come a drafter that can run on a card of its own, splits over more than two cards, and K and V in RAM on Vulkan.
 
 - **For Qwen4-27B:** #254 an indexer of 16 heads of 256, if the released model keeps transformers' default.
 - **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards.
