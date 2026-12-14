@@ -112,15 +112,30 @@ const _: () = {
     assert!(std::mem::offset_of!(AttnItem, total) == 24);
 };
 
-/// The most blocks of a sequence the selection handles (8 388 608 cells of 4): the selection
-/// counts the digits of the scores of four threads in 16 bits (`kernels/q4_select.cuh`), and
-/// nothing else of it grows with the length. Until 2026-12-07 it was 65 536 blocks (262 144
+/// The most blocks of a sequence the selection handles (8 388 608 cells of 4), a limit both
+/// backends share (`crates/gpu/tests/q4_twins.rs` holds them equal). Until 2026-12-13 CUDA's
+/// selection counted the digits of the scores of four threads in 16 bits, which set it; nothing
+/// of either kernel grows with the length now. Until 2026-12-07 it was 65 536 blocks (262 144
 /// cells), which nothing checked, and a longer sequence wrote past the kernel's shared memory
 /// (#236).
 pub const SELECT_MAX_BLOCKS: u32 = 1 << 21;
 /// The most blocks a row takes ([`IndexerShape::top_k`] / [`IndexerShape::block`]): the picks of a
 /// row are a list in the selection's shared memory.
 pub const SELECT_MAX_PICKS: u32 = 4096;
+/// The rows of a thread block of the block scores (`Q4_SCORE_ROWS`, `Q4_WIDE_MAX_ROWS`).
+const SCORE_ROWS: u32 = 4;
+/// The shared memory the wider block scores stage the queries of their rows in, at most.
+const SCORE_WIDE_SHARED: u32 = 32 << 10;
+/// The block scores of a launch (rows times blocks) past which the wider ones are scored for
+/// several rows at a time.
+const WIDE_GROUP_FROM: u64 = 1 << 17;
+/// The threads of a block of the selection for a few rows, one block per row (`Q4_SEL_THREADS`).
+const SELECT_THREADS: u32 = 1024;
+/// The same for many rows (`Q4_SEL_MANY_THREADS`), or for rows short enough that its threads
+/// hold their scores in registers.
+const SELECT_MANY_THREADS: u32 = 256;
+/// The scores a thread of the selection holds in registers at most (`Q4_SEL_REG_PER`).
+const SELECT_REG_PER: u32 = 32;
 /// The widest key of the indexer ([`IndexerShape::key_dim`]): a head is staged in shared memory
 /// by the window.
 pub const INDEXER_MAX_KEY_DIM: u32 = 256;
@@ -397,8 +412,10 @@ pub struct Q4Kernels {
     indexer_window: Function,
     indexer_commit: Function,
     block_scores: Function,
+    block_scores_row: Function,
     block_scores_wide: Function,
     select: Function,
+    select_many: Function,
     hand_over: Function,
     ngram_decode: Function,
     ngram_gate: Function,
@@ -446,8 +463,10 @@ impl Q4Kernels {
             indexer_window: module.function("ares_q4_indexer_window")?,
             indexer_commit: module.function("ares_q4_indexer_commit")?,
             block_scores: module.function("ares_q4_block_scores")?,
+            block_scores_row: module.function("ares_q4_block_scores_row")?,
             block_scores_wide: module.function("ares_q4_block_scores_wide")?,
             select: module.function("ares_q4_select")?,
+            select_many: module.function("ares_q4_select_many")?,
             hand_over: module.function("ares_q4_hand_over")?,
             ngram_decode: module.function("ares_q4_ngram_decode")?,
             ngram_gate: module.function("ares_q4_ngram_gate")?,
@@ -867,6 +886,10 @@ impl Q4Kernels {
     /// distance between the rows in `scores` and at least the blocks of the
     /// longest row.
     ///
+    /// Consecutive rows of one sequence (a draft window's, a prompt's) are scored up to four
+    /// at a time from one read of each key; the scores are those of one row at a time, bit for
+    /// bit.
+    ///
     /// A long step is scored in pieces of rows to bound the scratch:
     /// `n_rows * max_blocks * 4` bytes per launch.
     ///
@@ -894,13 +917,29 @@ impl Q4Kernels {
         if n_rows == 0 || max_blocks == 0 {
             return Ok(());
         }
+        // The rows of a thread block: up to four whose queries are in registers, or as many
+        // as fit in 32 KiB of shared memory for the wider shapes (one at the widest). Staged
+        // queries hold fewer thread blocks on a multiprocessor (two rows of 16 heads of 256
+        // take 32 KiB, half as many), which pays only for long steps: up to WIDE_GROUP_FROM
+        // block scores in all (four rows at 131 072 cells) one row a thread block is faster on
+        // the RTX 4070 and 3060, up to twice at 4096 cells and 7% at 65 536; past it the group
+        // is 1 to 4% faster.
+        let wide = shape.n_head > 4 || shape.key_dim > 128;
+        let staged = shape.n_head * shape.key_dim * 4;
+        let long = u64::from(n_rows) * u64::from(max_blocks) > WIDE_GROUP_FROM;
+        let group = match (wide, n_rows) {
+            (true, _) if long => (SCORE_WIDE_SHARED / staged).clamp(1, SCORE_ROWS).min(n_rows),
+            (true, _) | (false, 1) => 1,
+            (false, _) => SCORE_ROWS,
+        };
+        let groups = n_rows.div_ceil(group);
         // Blocks per thread block: twice the thread blocks the device holds at once (six of 256
-        // threads are resident per multiprocessor) when one row scores a long sequence, so
-        // that no multiprocessor idles while the last ones finish; fewer per row when many
-        // rows share the device.
+        // threads are resident per multiprocessor) when one group scores a long sequence, so
+        // that no multiprocessor idles while the last ones finish; fewer per group when many
+        // groups share the device.
         let wanted = 12 * self.device.info().multiprocessors;
-        let span = max_blocks.div_ceil((wanted / n_rows).max(1)).max(64).next_multiple_of(8);
-        let args = Args::new()
+        let span = max_blocks.div_ceil((wanted / groups).max(1)).max(64).next_multiple_of(8);
+        let mut args = Args::new()
             .ptr(attn_rows)
             .ptr(u)
             .ptr(key_table)
@@ -908,18 +947,24 @@ impl Q4Kernels {
             .ptr(scores)
             .u64(shape.config(format))
             .u32(row0)
+            .u32(n_rows)
             .u32(max_blocks)
             .u32(span)
             .u32(shape.dense_limit());
-        let grid = [max_blocks.div_ceil(span), n_rows, 1];
-        if shape.n_head <= 4 && shape.key_dim <= 128 {
-            // SAFETY: the argument list matches ares_q4_block_scores.
-            unsafe { self.block_scores.launch(stream, grid, [256, 1, 1], 0, args) }
+        let grid = [max_blocks.div_ceil(span), groups, 1];
+        if wide {
+            args = args.u32(group);
+            // SAFETY: the argument list matches ares_q4_block_scores_wide; the queries of
+            // `group` rows take at most 32 KiB, or one row's at most 32 KiB by `check`.
+            unsafe {
+                self.block_scores_wide.launch(stream, grid, [256, 1, 1], group * staged, args)
+            }
         } else {
-            // The row's queries in shared memory: at most 32 KiB by `check`.
-            let staged = shape.n_head * shape.key_dim * 4;
-            // SAFETY: the argument list matches ares_q4_block_scores_wide.
-            unsafe { self.block_scores_wide.launch(stream, grid, [256, 1, 1], staged, args) }
+            // One row alone takes the kernel with one row's queries in registers, which holds
+            // more threads on a multiprocessor.
+            let function = if group == 1 { &self.block_scores_row } else { &self.block_scores };
+            // SAFETY: the argument list matches ares_q4_block_scores and _row.
+            unsafe { function.launch(stream, grid, [256, 1, 1], 0, args) }
         }
     }
 
@@ -930,7 +975,8 @@ impl Q4Kernels {
     /// of an attention item's ranges; no range crosses between entries of
     /// different kinds.
     ///
-    /// - `scores`: from [`Q4Kernels::block_scores`] for the same rows, `score_stride` apart.
+    /// - `scores`: from [`Q4Kernels::block_scores`] for the same rows, `score_stride` apart, which
+    ///   is at least the blocks of the longest row.
     /// - `tables`: the attention tables, or `None` when every entry is of one
     ///   kind: then all cells are in the first list.
     /// - `lists`: `cap` triples per row of the launch, the converted list
@@ -981,10 +1027,22 @@ impl Q4Kernels {
             .u32(shape.top_k)
             .u32(rule as u32)
             .u32(cap);
-        // The list of a row's picks in shared memory.
-        let shared = (shape.top_k / shape.block + 2) * 4;
-        // SAFETY: the argument list matches ares_q4_select.
-        unsafe { self.select.launch(stream, [n_rows, 1, 1], [256, 1, 1], shared, args) }
+        // A block of 1024 threads per row while the rows fit on the multiprocessors at one row
+        // each (a decode step); past that blocks of 256, of which several share one. Rows that
+        // a block of 256 holds in registers (up to 8192 blocks, the longest no longer than the
+        // stride) take it as well: a block of 1024 threads has a floor of about 15 us however
+        // short the row, where one of 256 takes 6.5 us at 1024 blocks and 11 at 8192 (RTX 4070).
+        let long = score_stride > SELECT_MANY_THREADS * SELECT_REG_PER;
+        let (function, threads) = if long && n_rows <= self.device.info().multiprocessors {
+            (&self.select, SELECT_THREADS)
+        } else {
+            (&self.select_many, SELECT_MANY_THREADS)
+        };
+        // The histograms of the radix passes, 256 words per warp, and after them the list of a
+        // row's picks, in the same shared memory: at most 32 KiB.
+        let shared = (threads / 32 * 256).max(shape.top_k / shape.block + 2) * 4;
+        // SAFETY: the argument list matches ares_q4_select and _many.
+        unsafe { function.launch(stream, [n_rows, 1, 1], [threads, 1, 1], shared, args) }
     }
 
     /// Hands the lists of [`Q4Kernels::select`] to the attention kernels. The
