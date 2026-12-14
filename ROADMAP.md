@@ -57,7 +57,7 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 
 **Beside it, the server** (other files, so it runs at the same time). Merged: a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307). Left of it:
 - **Running Ares under a supervisor or a dashboard:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #313 tool calls that could not be read, #86 progress inside a step.
-- **Tools and grammars:** #33, #141, and #83 images in decision mode.
+- **Tools and grammars:** tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
 
 ## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (after step 1)
 
@@ -73,8 +73,9 @@ Then the drive's writes cut to the least (#210, its second half), since the prom
 - **No amplification by the file system,** and the bytes written counted in the log and `/metrics`, with an optional daily budget.
 
 Then the rest of the rebuild:
-- **A drafter on a card of its own** (a second card or an integrated GPU, CUDA and Vulkan in one process).
-- **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards.
+- **A drafter on a card of its own** (a second card or an integrated GPU, CUDA and Vulkan in one process), and DFlash for several sequences at once.
+- **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards, and the split chosen by a measurement at load.
+- **The load's last cleanup:** one load path for both pipelines.
 
 ## 3-5. In parallel, once steps 1 and 2 have landed
 
@@ -121,8 +122,8 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 ## 7. Server and features
 
 - **Models and loading:** #120 several models at once, with no reload between them (its frame is built); for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
-- **Tools and grammars:** #142.
-- **Decision mode:** #82.
+- **Tools and grammars:** #33's rest (the tokens a grammar forces used as drafts, the mask made during the device's step, drifted calls of the JSON form recovered), #141 a string argument with a `maxLength` without the cost of its mask, #142.
+- **Decision mode:** #82, #83 images in a decision.
 - **Setup:** #53 preset templates.
 
 ## Tests
