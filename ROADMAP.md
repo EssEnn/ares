@@ -55,8 +55,7 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #173 a prompt of higher priority beside a paused pass;
   - #185 the n-gram table from a file of its own, so one table serves every quant of a model.
 
-**Beside it, the server** (other files, so it runs at the same time). Merged: a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307). Left of it:
-- **Running Ares under a supervisor or a dashboard:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #313 tool calls that could not be read, #86 progress inside a step.
+**Beside it, the server** (other files, so it runs at the same time). Merged: a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307).
 - **Tools and grammars:** tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
 
 ## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (after step 1)
@@ -124,6 +123,7 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 - **Models and loading:** #120 several models at once, with no reload between them (its frame is built); for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
 - **Tools and grammars:** #33's rest (the tokens a grammar forces used as drafts, the mask made during the device's step, drifted calls of the JSON form recovered), #141 a string argument with a `maxLength` without the cost of its mask, #142.
 - **Decision mode:** #82, #83 images in a decision.
+- **Running Ares under a supervisor or a dashboard, what is left:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #313 a count of tool calls that could not be read, #86 progress inside a step.
 - **Setup:** #53 preset templates.
 
 ## Tests
