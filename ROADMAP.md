@@ -76,6 +76,8 @@ Then the rest of the rebuild:
 - **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards, and the split chosen by a measurement at load.
 - **The load's last cleanup:** one load path for both pipelines.
 
+Beside it, the server's tools and grammars (other files, so they run at the same time): #33's rest (the tokens a grammar forces used as drafts, the mask made during the device's step, drifted calls of the JSON form recovered), #141 a string argument with a `maxLength` without the cost of its mask, #142.
+
 ## 3-5. In parallel, once steps 1 and 2 have landed
 
 The dense Qwen4 (step 2), DFlash and the prompt cache on mixtures, and SSD streaming run side by side: they touch different parts of the mixture pipeline.
@@ -121,7 +123,6 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 ## 7. Server and features
 
 - **Models and loading:** #120 several models at once, with no reload between them (its frame is built); for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
-- **Tools and grammars:** #33's rest (the tokens a grammar forces used as drafts, the mask made during the device's step, drifted calls of the JSON form recovered), #141 a string argument with a `maxLength` without the cost of its mask, #142.
 - **Decision mode:** #82, #83 images in a decision.
 - **Running Ares under a supervisor or a dashboard, what is left:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #313 a count of tool calls that could not be read, #86 progress inside a step.
 - **Setup:** #53 preset templates.
