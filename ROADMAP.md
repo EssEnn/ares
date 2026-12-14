@@ -55,10 +55,8 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #173 a prompt of higher priority beside a paused pass;
   - #185 the n-gram table from a file of its own, so one table serves every quant of a model.
 
-**Beside it, the server** (other files, so it runs at the same time):
-- **Parallel requests:** #286 a context limit for a single request, so one request cannot take the whole context; #287 the reply tells how much context the request has left, so an agent can set its compaction threshold.
-- **Running Ares under a supervisor or a dashboard:** #308 check a preset and exit, #309 the options as data, #310 the JSON log's figures as fields of their own, #311 `/metrics` answered during a long step and a gauge of waiting requests, with #86 progress in the log, #312 the memory each model holds and the load's progress, #313 thinking tokens and tool calls that could not be read; #306 reading statistics no longer counts as use for `idle-unload`.
-- **Errors and model files:** #305 a checkpoint that finds no room in `--ram` answers 507, as K and V do; #307 `qwen35` reads `attention.recurrent_layers`, as `qwen4exp` does.
+**Beside it, the server** (other files, so it runs at the same time). Merged: a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307). Left of it:
+- **Running Ares under a supervisor or a dashboard:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #313 tool calls that could not be read, #86 progress inside a step.
 - **Tools and grammars:** #33, #141, and #83 images in decision mode.
 
 ## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (after step 1)
