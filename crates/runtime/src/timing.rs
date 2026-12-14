@@ -300,6 +300,13 @@ pub struct Counters {
     pub tokens: u64,
     pub requests_finished: u64,
     pub requests_cancelled: u64,
+    /// Of the cancelled requests, those that ended because a check of the
+    /// model found their sequence's state wrong in a step (#291): the step
+    /// went on for the others.
+    pub requests_faulted: u64,
+    /// Faults of a slot whose request has run no rows yet, or of an empty
+    /// slot: nobody reads the state they name, and nothing ended.
+    pub faults_passed_over: u64,
     /// Decisions answered: their parts (the shared start and the forks) are
     /// requests the conductor makes, which the counts of requests leave out
     /// when they end as they should.
@@ -335,6 +342,9 @@ pub struct Counters {
     pub checkpoints_saved: u64,
     pub checkpoints_restored: u64,
     pub checkpoints_dropped: u64,
+    /// Checkpoints given up because a check found the state they copied wrong (#291): the
+    /// request whose sequence it was ended.
+    pub checkpoints_forgotten: u64,
     /// Cached pages given up because a step needed the room, and of them the
     /// pages given up late: a claim the accounting had granted found the pool
     /// short, because it had counted pages as evictable that a sequence held.
@@ -613,8 +623,9 @@ impl fmt::Display for Snapshot {
         writeln!(
             f,
             "pages {}/{} free  active {}  in line {} ({} waited, {} gave way ({} to a better \
-             priority), {} refused for a better priority, {} ended by a full pool, \
-             {} draft rows cut)  conductor waits for devices: {} spun, {} parked  \
+             priority), {} refused for a better priority, {} ended by a full pool, {} ended \
+             by a fault of their sequence, {} draft rows cut)  conductor waits for devices: \
+             {} spun, {} parked  \
              device threads' waits for work: {} spun, {} parked",
             self.pages_free,
             self.pages_capacity,
@@ -625,6 +636,7 @@ impl fmt::Display for Snapshot {
             c.requests_outranked,
             c.requests_displaced,
             c.requests_exhausted,
+            c.requests_faulted,
             c.draft_rows_cut,
             c.conductor_wakes.spun,
             c.conductor_wakes.parked,
@@ -635,7 +647,7 @@ impl fmt::Display for Snapshot {
             f,
             "prefix cache: {} starts took {} cells, {} rows replayed, {} requests held back, \
              {} pages copied, {} pages evicted ({} late); checkpoints: {} saved, {} restored, \
-             {} dropped",
+             {} dropped, {} forgotten for a wrong sequence",
             c.prefix_hits,
             c.cached_cells,
             c.replay_rows,
@@ -645,7 +657,8 @@ impl fmt::Display for Snapshot {
             c.cache_pages_evicted_late,
             c.checkpoints_saved,
             c.checkpoints_restored,
-            c.checkpoints_dropped
+            c.checkpoints_dropped,
+            c.checkpoints_forgotten
         )?;
         if c.graphs.pieces > 0 || c.graphs.failed > 0 {
             writeln!(

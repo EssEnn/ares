@@ -118,9 +118,9 @@ use ares_state::{
     Boundary, Chain, ChainHash, Owner, PagePool, PageState, PrefixIndex, Priority, Resume, Sequence,
 };
 
-use crate::cache::Cache;
+use crate::cache::{Cache, Checks};
 use crate::config::RuntimeConfig;
-use crate::exec::{Clock, ExecError, Executor, StepMeta, StepOutput};
+use crate::exec::{Clock, ExecError, Executor, SequenceFault, StepMeta, StepOutput};
 use crate::image::{ImageInput, ImageName, ImageRows, ImageSpan, ImageStore, Spans, cell_name};
 use crate::model::{ContextSpec, Drafter, DrafterKind, Model, TowerJob, Vision};
 use crate::record::{self, Commit, ImageRun, RecordWriter, Row, TableUpdate};
@@ -140,6 +140,7 @@ pub const HOLD_STEPS_WHILE: &str = "ARES_TEST_HOLD_STEPS_WHILE";
 mod commit;
 mod decisions;
 mod drafting;
+mod faults;
 mod images;
 mod lifecycle;
 mod measure;
@@ -965,6 +966,7 @@ impl Conductor {
                 inexact: Vec::new(),
                 devices: Vec::with_capacity(exec.devices()),
                 step_ms: None,
+                faults: Vec::new(),
             },
             samplers: Vec::with_capacity(max_rows as usize),
             step_rows: StepRows::default(),
@@ -1699,6 +1701,11 @@ impl Conductor {
         } else {
             0.0
         };
+        // The drafts' step found every sequence of the round wrong: their requests ended
+        // there (`Conductor::drop_faulted_parts`), and nothing is left to verify.
+        if self.parts.is_empty() {
+            return;
+        }
         let pause_ms =
             if pass && generating > 0 { self.config.piece_ms.max(1.0) as u32 } else { 0 };
         let used = match self.write_record(RecordKind::Round { pause_ms }) {

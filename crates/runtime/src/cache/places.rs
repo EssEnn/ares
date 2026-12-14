@@ -613,10 +613,51 @@ impl Cache {
         let Some(place) = place else { return Saved { taken: false, dropped } };
         let taken = self.hang(hash, place, owner, root);
         match taken {
-            true => self.saves.push(StateCopy { kind: StateCopyKind::Save, slot, place }),
+            true => {
+                self.saves.push(StateCopy { kind: StateCopyKind::Save, slot, place });
+                self.save_owners.insert(place, owner);
+            }
             false => self.free(place),
         }
         Saved { taken, dropped }
+    }
+
+    /// A check found the state of `owner`'s sequence in `slot` wrong in the step of the record
+    /// written last (#291): the checkpoints taken of it that no step has checked since, those
+    /// queued for the next record and those the records since its last step without a fault
+    /// carried (a step that only drafted among them), are given up (they copied a state that
+    /// is not the one their pages name), and a restore that waits for the slot goes. The places are free once nothing reads them. Nothing of
+    /// those checkpoints has left the devices: the levels below move what is due between
+    /// steps, after this. Returns the checkpoints given up.
+    pub(crate) fn forget_slot(&mut self, slot: u32, owner: Owner) -> u32 {
+        self.cancel_restore(slot);
+        let queued = (self.saves.iter())
+            .filter(|copy| copy.slot == slot && self.save_owners.get(&copy.place) == Some(&owner))
+            .filter_map(|copy| Some((copy.place, *self.placed.get(&copy.place)?)));
+        // A place given up since the record was written may hold another save by now, which
+        // waits for the next record.
+        let written = (self.written.iter())
+            .filter(|w| {
+                w.slot == slot
+                    && w.owner == owner
+                    && !self.saves.iter().any(|copy| copy.place == w.place)
+            })
+            .map(|w| (w.place, w.hash));
+        let places: Vec<(u32, ChainHash)> = queued.chain(written).collect();
+        self.written.retain(|w| w.slot != slot || w.owner != owner);
+        let mut forgotten = 0;
+        for (place, hash) in places {
+            if self.placed.get(&place) != Some(&hash)
+                || self.index.checkpoint(hash) != Some(CheckpointId(u64::from(place)))
+            {
+                continue;
+            }
+            if let Ok(Some(_)) = self.index.set_checkpoint(hash, None) {
+                self.give_up(place, None);
+                forgotten += 1;
+            }
+        }
+        forgotten
     }
 
     /// Takes the checkpoint of a request's live state at its end, as
