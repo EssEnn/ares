@@ -54,6 +54,12 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #173 a prompt of higher priority beside a paused pass;
   - #185 the n-gram table from a file of its own, so one table serves every quant of a model.
 
+**Beside it, the server** (other files, so it runs at the same time):
+- **Parallel requests:** #286 a context limit for a single request, so one request cannot take the whole context; #287 the reply tells how much context the request has left, so an agent can set its compaction threshold.
+- **Running Ares under a supervisor or a dashboard:** #308 check a preset and exit, #309 the options as data, #310 the JSON log's figures as fields of their own, #311 `/metrics` answered during a long step and a gauge of waiting requests, with #86 progress in the log, #312 the memory each model holds and the load's progress, #313 thinking tokens and tool calls that could not be read; #306 reading statistics no longer counts as use for `idle-unload`.
+- **Errors and model files:** #305 a checkpoint that finds no room in `--ram` answers 507, as K and V do; #307 `qwen35` reads `attention.recurrent_layers`, as `qwen4exp` does.
+- **Tools and grammars:** #33, #141, and #83 images in decision mode.
+
 ## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (after step 1)
 
 Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. Flash needs little beyond its name; the dense ones need two parts first:
@@ -96,7 +102,6 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 
 - **Measured choices:** #150, #57.
 - **Experts with gate and up in two types:** #27.
-- **Model files:** #307 `qwen35` reads `attention.recurrent_layers`, as `qwen4exp` does (merged Qwen3.8 files carry it).
 - **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
 
 ## 6. Vulkan: speed and what is left
@@ -110,15 +115,9 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 
 ## 7. Server and features
 
-Most of the server items run now, beside step 1: the parallel requests, tools and grammars, logs, the supervisor items, errors and decision mode.
-
 - **Models and loading:** #120 several models at once, with no reload between them (its frame is built); for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
-- **Parallel requests:** #286 a context limit for a single request, so one request cannot take the whole context; #287 the reply tells how much context the request has left, so an agent can set its compaction threshold.
-- **Tools and grammars:** #33, #142, #141.
-- **Logs:** #86 progress in the log.
-- **Running Ares under a supervisor or a dashboard:** #308 check a preset and exit, #309 the options as data, #310 the JSON log's figures as fields of their own, #311 `/metrics` answered during a long step and a gauge of waiting requests (with #86), #312 the memory each model holds and the load's progress, #313 thinking tokens and tool calls that could not be read; #306 reading statistics no longer counts as use for `idle-unload`.
-- **Errors:** #305 a checkpoint that finds no room in `--ram` answers 507, as K and V do.
-- **Decision mode:** #82, #83.
+- **Tools and grammars:** #142.
+- **Decision mode:** #82.
 - **Setup:** #53 preset templates.
 
 ## Tests
