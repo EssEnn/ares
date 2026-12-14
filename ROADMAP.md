@@ -48,7 +48,7 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #248 a RAM tier that holds every expert the RAM allows, so prompts stop reading the drive.
 - **Correctness first:** #267 a cancel answered too late yet the read was cancelled; #237 the far pages of a history need room at the prompt cache's floor; #260 a checkpoint's parent deeper than itself.
 - **The decode step's host overhead:** #219 graphs made at load, with misses read by the device from page-locked RAM (after Strata).
-- **Speed, prompts and decode alike:** #304 a prompt streams the next layer's experts while the current layer computes (the largest part of the prompt gap to other engines), #193 the stream mixers' bandwidth, #265 the dense part's small launches, #251 the delta rule in prompts in chunks on tensor cores, #196 two cards slower than one on long prompts.
+- **Speed, prompts and decode alike:** #304 a prompt streams the next layer's experts while the current layer computes (the largest part of the prompt gap to other engines), #300 the indexer's selection of long rows in fewer passes, #193 the stream mixers' bandwidth, #265 the dense part's small launches, #251 the delta rule in prompts in chunks on tensor cores, #196 two cards slower than one on long prompts.
 - **Every unit busy (#209), after the decode step's host overhead is cut:** the discrete GPU does the heavy work, an integrated GPU the misses (#208), and the CPU what only it can do: pipelining the next step's host work, SSD I/O, predicting and reading ahead experts, grammar masks, the prompt cache in the background. Each role is chosen by a measurement at load.
 - **Choice and prompts:**
   - #282 an expert usage profile shipped with the models by name, so the first start is warm;
@@ -87,6 +87,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 
 - **Measured choices:** #150, #57.
 - **Experts with gate and up in two types:** #27.
+- **Model files:** #307 `qwen35` reads `attention.recurrent_layers`, as `qwen4exp` does (merged Qwen3.8 files carry it).
 - **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
 
 ## 6. Vulkan: speed and what is left
@@ -105,18 +106,22 @@ The mixture models came to Vulkan with step 1: the kernels are behind the GPU in
 - **Parallel requests:** #286 a context limit for a single request, so one request cannot take the whole context; #287 the reply tells how much context the request has left, so an agent can set its compaction threshold.
 - **Tools and grammars:** #33, #142, #141.
 - **Logs:** #86 progress in the log.
+- **Running Ares under a supervisor or a dashboard:** #308 check a preset and exit, #309 the options as data, #310 the JSON log's figures as fields of their own, #311 `/metrics` answered during a long step and a gauge of waiting requests (with #86), #312 the memory each model holds and the load's progress, #313 thinking tokens and tool calls that could not be read; #306 reading statistics no longer counts as use for `idle-unload`.
+- **Errors:** #305 a checkpoint that finds no room in `--ram` answers 507, as K and V do.
 - **Decision mode:** #82, #83.
 - **Setup:** #53 preset templates.
 
 ## Tests
 
-Hardware checks run between the steps above, not as a step of their own. Test fixes: #155, #168, #224, #225, #235, #259.
+Hardware checks run between the steps above, not as a step of their own. Test fixes: #301, #155, #168, #224, #225, #235, #259.
 
 ## When Qwen4 is complete
 
 When Qwen4-Flash and Qwen4-27B are released and run, **Qwen3.8-Flash-Next and Qwen3.8-27B leave the supported models**. Ares keeps nothing for compatibility. Dropping the 27B may retire the `qwen35` architecture altogether. The tests then need a small model of the Qwen4 architecture in place of Qwen3.5-0.8B.
 
 ## Later
+
+- #314 tagged releases with a Linux CUDA build, once the engine is ready for a release.
 
 - #45 LoRA and adapters per task.
 - #46 audio, video and Gemma 4.
