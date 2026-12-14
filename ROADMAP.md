@@ -54,7 +54,8 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #282 an expert usage profile shipped with the models by name, so the first start is warm;
   - #28 expert pruning's table of similar experts;
   - #172 several prompts in one pass;
-  - #173 a prompt of higher priority beside a paused pass.
+  - #173 a prompt of higher priority beside a paused pass;
+  - #185 the n-gram table from a file of its own, so one table serves every quant of a model.
 
 ## 3-5. In parallel, once steps 1 and 2 have landed
 
@@ -126,4 +127,4 @@ When Qwen4-Flash and Qwen4-27B are released and run, **Qwen3.8-Flash-Next and Qw
 - #45 LoRA and adapters per task.
 - #46 audio, video and Gemma 4.
 - #85 batch-invariant answers.
-- #185 the n-gram table from another file.
+- #320 DeepSeek-V4.1-Flash: a very large mixture on small hardware, whose new parts (compressed K and V shared across layers, a sliding window beside sparse selection, hyper-connections, n-gram tables, a second drafter, FP4 experts) are built as pipeline parts for the models that will share them.
