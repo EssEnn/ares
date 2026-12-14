@@ -67,6 +67,12 @@ Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. Flash n
 - **Images on a dense Qwen4:** #321.
 - **For Qwen4-27B:** #254 an indexer of 16 heads of 256, if the released model keeps transformers' default.
 
+Then the drive's writes cut to the least (#210, its second half), since the prompt cache already writes to the SSD today and writes wear it:
+- **One store, one write:** a page of K and V that leaves RAM for the drive is the prompt cache's page, and a prefix already stored is not written again.
+- **Write late, and only what is worth keeping:** when RAM must give a page up, never for a short-lived sequence.
+- **Fewer bytes:** a smaller format on the drive where the measurement allows, checkpoints in int8 (#19) and one at a prompt's end (#161).
+- **No amplification by the file system,** and the bytes written counted in the log and `/metrics`, with an optional daily budget.
+
 Then the rest of the rebuild:
 - **A drafter on a card of its own** (a second card or an integrated GPU, CUDA and Vulkan in one process).
 - **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards.
@@ -93,7 +99,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 **The target:** Qwen4-35B-A3B at Q8 (UD-Q8_K_XL, about 40 GB of experts) on a machine with 32 GB of RAM and 12 GB of VRAM, streamed from the SSD, with a solid context window.
 - #248 and #194 each expert read once per prompt, and a RAM tier that holds every expert the RAM allows.
 - #211 one placement by marginal value: how much of VRAM, RAM and the SSD each layer gives the expert cache and K and V, measured at load and while running (takes in the near pages, the prompt cache's rank, and #210's tiers).
-- #210 K and V streamed from the SSD beyond RAM (the indexer's picks measured for locality first), and the drive's writes cut to the least: one store shared with the prompt cache, written late and once.
+- #210 K and V streamed from the SSD beyond RAM (the indexer's picks measured for locality first), in the store that step 2 shares with the prompt cache.
 - #208 the misses computed on an integrated GPU beside the CPU, by a measurement at load (after #207 and the Vulkan expert shaders).
 - #93 read-ahead within the drive's budget.
 - #94 stand-in experts.
