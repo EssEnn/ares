@@ -8,20 +8,17 @@ Ares runs GGUF models of the newest architectures. Today it supports:
 - the dense hybrids Qwen3.5 and Qwen3.8 (0.8B, 27B);
 - the mixtures Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`).
 
-## 1. Two pipelines, and Qwen4's parts for both (now)
+Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp` (step 2).
 
-The code is cleaned up into a mixture pipeline and a dense pipeline, each for every model of its kind, on CUDA and Vulkan. A model adds only its layer graph and its tensors. Qwen4's parts are building blocks that both pipelines use: QSA with its indexer, the n-gram table, the gated residual and MTP. K and V in RAM belong to QSA, whatever the pipeline. So a dense Qwen4 such as the coming Qwen4-27B runs on the dense pipeline, and with K and V in RAM more of a card is left for its weights. The design is in `docs/dev/architecture/pipelines.md`, and the dense side has begun: the dense Qwen4 already drafts with its MTP block, and a request whose state a check finds wrong now ends alone instead of taking the engine down.
+## Done: two pipelines, and Qwen4's parts for both
 
-Vulkan comes with it: the rebuild puts the mixture pipeline on the GPU interface, where the mixture's Vulkan kernels already are. Both pipelines share one exchange between cards: direct writes where the cards have peer access, page-locked host memory where they do not. So a mixture can share every layer over two cards without peer access too, where the measurement at load says it pays.
+The code is rebuilt into a mixture pipeline and a dense pipeline, each for every model of its kind, on CUDA and Vulkan. A model adds only its layer graph and its tensors. Qwen4's parts are building blocks both pipelines use: QSA with its indexer, the n-gram table, the gated residual and MTP. The dense Qwen4 already runs and drafts with its MTP block. Both pipelines share one exchange between cards: direct writes where the cards have peer access, page-locked host memory where they do not. A request whose state a check finds wrong ends alone instead of taking the engine down. The design is in `docs/dev/architecture/pipelines.md`.
 
-The rebuild also lays the ground for several models at once (#120). The cards already get roles measured at load. The expert cache is now one pool that every loaded mixture draws from, and a second mixture can load beside the first under one RAM limit: the models already loaded give back what they hold beyond their hottest experts. Each byte of VRAM and RAM now goes where it saves a step the most time (#211): to experts, to near pages of K and V, or to the prompt cache, and the pool is shared between models by the same rule. Vulkan keeps K and V in RAM as CUDA does. Left in this step, after the speed round: first what the coming Qwen4 models need (Qwen4-4B and Qwen4-27B dense, Qwen4-Flash as a mixture like the 35B): K and V in RAM for the dense pipeline, so a dense Qwen4 takes its context from `--ram`, and images on a dense Qwen4 (#321). Then a drafter on a card of its own, and a mixture's tensor split over more than two cards.
+The ground for several models at once (#120) is laid. The cards get roles measured at load. The expert cache is one pool every loaded mixture draws from, and a second mixture can load beside the first under one RAM limit. Each byte of VRAM and RAM goes where it saves a step the most time (#211): to experts, to near pages of K and V, or to the prompt cache, and the pool is shared between models by the same rule. Vulkan keeps K and V in RAM as CUDA does.
 
-- **For Qwen4-27B:** #254 an indexer of 16 heads of 256, if the released model keeps transformers' default.
-- **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards.
+## 1. Speed and correctness of the mixtures (now)
 
-## 2. Speed and correctness of the mixtures (after step 1)
-
-Every fix here lands in the final structure of step 1 and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). It takes in what is general in the study of Basalt's kernels: the stream mixers' read and write in one launch (#193), the chain of a layer's small launches (#265), the delta rule in prompts on tensor cores (#251), DFlash2's taps (#230), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits. The 35B is measured again with the updated MTP block.
+Every fix here lands in the rebuilt pipelines and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). It takes in what is general in the study of Basalt's kernels: the stream mixers' read and write in one launch (#193), the chain of a layer's small launches (#265), the delta rule in prompts on tensor cores (#251), DFlash2's taps (#230), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits. The 35B is measured again with the updated MTP block.
 
 Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one code path. They are meant for ordinary machines: one card first, then two, and a machine with 16 GB of RAM and about 4 GB of VRAM.
 
@@ -57,9 +54,20 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #173 a prompt of higher priority beside a paused pass;
   - #185 the n-gram table from a file of its own, so one table serves every quant of a model.
 
+## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (after step 1)
+
+Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. Flash needs little beyond its name; the dense ones need two parts first:
+- **K and V in RAM for the dense pipeline,** so a dense Qwen4 takes its context from `--ram` and more of a card is left for its weights.
+- **Images on a dense Qwen4:** #321.
+- **For Qwen4-27B:** #254 an indexer of 16 heads of 256, if the released model keeps transformers' default.
+
+Then the rest of the rebuild:
+- **A drafter on a card of its own** (a second card or an integrated GPU, CUDA and Vulkan in one process).
+- **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards.
+
 ## 3-5. In parallel, once steps 1 and 2 have landed
 
-The dense Qwen4 (below, "Models" and step 1), DFlash and the prompt cache on mixtures, and SSD streaming run side by side: they touch different parts of the mixture pipeline.
+The dense Qwen4 (step 2), DFlash and the prompt cache on mixtures, and SSD streaming run side by side: they touch different parts of the mixture pipeline.
 
 ## 3. DFlash and the prompt cache on mixtures
 
@@ -93,8 +101,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 
 ## 6. Vulkan: speed and what is left
 
-The mixture models came to Vulkan with step 1: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block. What is left is speed and the rarer paths (#42):
-- **K and V beyond VRAM on Vulkan** (the far pool), so long contexts fit on Vulkan as on CUDA.
+The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
 - **The host gate on unified memory**, so integrated GPUs need not split a step at the experts.
 - **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#216's rest).
 - **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), #255 prompt steps bounded by their measured price on a driver with a timeout, #207 one memory pool and a sampler without FP64.
@@ -103,7 +110,9 @@ The mixture models came to Vulkan with step 1: the kernels are behind the GPU in
 
 ## 7. Server and features
 
-- **Models and loading:** #120 several models at once, with no reload between them (its frame comes with step 1); for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
+Most of the server items run now, beside step 1: the parallel requests, tools and grammars, logs, the supervisor items, errors and decision mode.
+
+- **Models and loading:** #120 several models at once, with no reload between them (its frame is built); for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
 - **Parallel requests:** #286 a context limit for a single request, so one request cannot take the whole context; #287 the reply tells how much context the request has left, so an agent can set its compaction threshold.
 - **Tools and grammars:** #33, #142, #141.
 - **Logs:** #86 progress in the log.
