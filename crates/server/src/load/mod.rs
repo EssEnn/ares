@@ -57,7 +57,7 @@ use ares_runtime::{DropWatch, Runtime};
 
 pub use devices::list_devices;
 pub(crate) use devices::{
-    DeviceFacts, Held, bandwidth, default_backend, usable_cuda, usable_vulkan,
+    DeviceFacts, Held, bandwidth, cuda_rates, default_backend, usable_cuda, usable_vulkan,
 };
 pub(crate) use drafters::chosen_since as drafters_chosen;
 pub(crate) use drafters::downloading as drafters_downloading;
@@ -653,12 +653,6 @@ pub(crate) fn dense_qwen4(gguf: &Gguf) -> Result<bool, LoadError> {
         return Ok(false);
     }
     Ok(ares_model::qwen4exp::Config::from_gguf(gguf).map_err(model_error)?.is_dense())
-}
-
-/// Whether the builder of the dense model of `gguf` drafts with an MTP block: not a dense Qwen4's
-/// yet ([`dense::QWEN4_DENSE`]), whose file's block then drafts nothing by default.
-pub(crate) fn block_drafts(gguf: &Gguf) -> bool {
-    !matches!(dense_qwen4(gguf), Ok(true)) || dense::QWEN4_DENSE.mtp.is_ok()
 }
 
 /// Opens the model file of `options`; one that is not there may have been meant as a model by name.

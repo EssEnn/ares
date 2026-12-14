@@ -27,8 +27,9 @@ pub struct Harness<B: Gpu, A: DenseArchitecture> {
     ledger: Ledger,
     d: usize,
     state: StateFormat,
-    /// The record of the last step, for its commit.
+    /// The record of the last step and its segments, for its commit.
     last: Option<StepRecord>,
+    last_segments: Vec<Segment>,
     /// The event behind a step, and the share of it done the part's wait said
     /// (`part/progress.rs`).
     end: B::Event,
@@ -115,6 +116,7 @@ impl<B: Gpu, A: DenseArchitecture> Harness<B, A> {
             d: c.n_embd,
             state: opts.state,
             last: None,
+            last_segments: Vec::new(),
             end: B::Event::new(device)?,
             share: std::sync::atomic::AtomicU32::new(0),
             stream,
@@ -224,10 +226,138 @@ impl<B: Gpu, A: DenseArchitecture> Harness<B, A> {
         self.part.wait_sharing(&self.end, &self.share)?;
         drop(staged);
         self.last = Some(record);
+        self.last_segments = segments.to_vec();
         let Some(logits) = logits else { return Ok(Vec::new()) };
         let mut bytes = vec![0u8; out_rows.len() * logits.stride as usize * 4];
         self.part.scratch().read(self.part.logits_offset(), &mut bytes)?;
         Ok(floats(&bytes))
+    }
+
+    /// For tests of the MTP block alone: a step of the model of `tokens` from cell `pos0` of
+    /// slot 0 whose last hidden states are `hidden` (a row of the residual, every stream, per
+    /// token), which the block follows (`Part::enqueue_mtp_step`, `Part::mtp_follow`).
+    pub fn mtp_follow_hidden(
+        &mut self,
+        pos0: u32,
+        tokens: &[u32],
+        hidden: &[f32],
+    ) -> Result<(), ModelError> {
+        let n = tokens.len() as u32;
+        let segments = [Segment { row0: 0, n_rows: n, slot: 0, pos0: pos0 as i32, direct: true }];
+        let record = StepRecord::new(&segments, tokens, None, &[])?;
+        let dims = self.upload(&record)?;
+        let env = StepEnv {
+            stream: &self.stream,
+            step: self.record.ptr(),
+            dims,
+            tokens,
+            segments: &segments,
+            tables: self.tables.ptr(),
+            pages: self.pages.ptr(),
+            exchange: None,
+            replay: &[],
+        };
+        self.part.enqueue_mtp_step(&env, hidden)?;
+        self.part.mtp_follow(&self.stream, self.tables.ptr(), self.pages.ptr())?;
+        self.stream.synchronize()?;
+        Ok(())
+    }
+
+    /// A chain of `links` greedy drafts of the MTP block for slot 0, whose newest token is
+    /// `token` at cell `pos0`, in a step that only drafts (`Part::enqueue_chains`): the block
+    /// first follows the rows of the last step. Returns the drafts.
+    pub fn mtp_chain(
+        &mut self,
+        pos0: u32,
+        token: u32,
+        links: usize,
+    ) -> Result<Vec<u32>, ModelError> {
+        let n = links as u32 + 1;
+        let segments = [Segment { row0: 0, n_rows: n, slot: 0, pos0: pos0 as i32, direct: false }];
+        let mut tokens = vec![0u32; n as usize];
+        tokens[0] = token;
+        let record = StepRecord::new(&segments, &tokens, None, &[])?;
+        let tokens_at = u64::from(record.tokens_offset());
+        let dims = self.upload(&record)?;
+        let env = StepEnv {
+            stream: &self.stream,
+            step: self.record.ptr(),
+            dims,
+            tokens: &tokens,
+            segments: &segments,
+            tables: self.tables.ptr(),
+            pages: self.pages.ptr(),
+            exchange: None,
+            replay: &[],
+        };
+        let rows = vec![ares_sampler::SampleParams::GREEDY.row(0); links];
+        self.part.mtp_step(super::part::MtpStep {
+            tokens: self.record.ptr().offset(tokens_at),
+            chains: vec![super::part::MtpChain {
+                segment: 0,
+                token,
+                rows,
+                needs: Vec::new(),
+                place: 0,
+            }],
+            chances: None,
+        })?;
+        self.part.enqueue_chains(&env)?;
+        self.stream.synchronize()?;
+        let drafted = self
+            .part
+            .drafted()
+            .ok_or_else(|| ModelError::Invalid("the step drafted nothing".into()))?;
+        let (scratch, _) =
+            self.part.mtp_scratch(0).ok_or_else(|| ModelError::Invalid("no MTP block".into()))?;
+        let mut bytes = vec![0u8; drafted.tokens as usize * 4];
+        scratch.read(drafted.ptr.as_raw() - scratch.ptr().as_raw(), &mut bytes)?;
+        Ok(bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect())
+    }
+
+    /// For tests of a draft block of the model's kind alone ([`Part::mtp_block_probe`]): one
+    /// row at cell `cell` of slot 0 from the residual row `hidden` and the embedding row
+    /// `embedding`. Returns the block's input, its residual after the layer and its final mix.
+    pub fn mtp_block_probe(
+        &mut self,
+        cell: u32,
+        hidden: &[f32],
+        embedding: &[f32],
+    ) -> Result<[Vec<f32>; 3], ModelError> {
+        let segments = [Segment { row0: 0, n_rows: 1, slot: 0, pos0: cell as i32, direct: true }];
+        let tokens = [0u32];
+        let record = StepRecord::new(&segments, &tokens, None, &[])?;
+        let dims = self.upload(&record)?;
+        let h = B::DeviceBuffer::new(&self.device, hidden.len() as u64 * 4)?;
+        h.write(0, &bytes_of(hidden))?;
+        let e = B::DeviceBuffer::new(&self.device, embedding.len() as u64 * 4)?;
+        e.write(0, &bytes_of(embedding))?;
+        let env = StepEnv {
+            stream: &self.stream,
+            step: self.record.ptr(),
+            dims,
+            tokens: &tokens,
+            segments: &segments,
+            tables: self.tables.ptr(),
+            pages: self.pages.ptr(),
+            exchange: None,
+            replay: &[],
+        };
+        // SAFETY: both buffers hold their rows on the part's device and live past the probe,
+        // which waits for the stream.
+        unsafe { self.part.mtp_block_probe(&env, h.ptr(), e.ptr()) }
+    }
+
+    /// For tests of the MTP block alone: the residual a link of the last chain left (every
+    /// stream of its row) and the draft head's logits of the chain's last link.
+    pub fn mtp_link(&self, link: u32) -> Result<(Vec<f32>, Vec<f32>), ModelError> {
+        let (scratch, [out, logits, _]) =
+            self.part.mtp_scratch(link).ok_or_else(|| ModelError::Invalid("no link".into()))?;
+        let mut residual = vec![0u8; self.part.residual_width() as usize * 4];
+        scratch.read(out, &mut residual)?;
+        let mut head = vec![0u8; self.part.draft_head_rows() as usize * 4];
+        scratch.read(logits, &mut head)?;
+        Ok((floats(&residual), floats(&head)))
     }
 
     /// How far the last step said it had got as the harness waited for it (the share of it
@@ -237,10 +367,21 @@ impl<B: Gpu, A: DenseArchitecture> Harness<B, A> {
     }
 
     /// Commits the draft windows of the last step: `accepted[i]` rows of its
-    /// segment `i` (segments that were direct are skipped by the kernels).
+    /// segment `i` (segments that were direct are skipped by the kernels). The
+    /// part learns the outcome of each window first, as the runtime's commit
+    /// tells it ([`Part::commit_windows`]): the MTP block follows the accepted
+    /// rows of the window at the start of the next step.
     pub fn commit(&mut self, accepted: &[u32]) -> Result<(), ModelError> {
         let mut record =
             self.last.take().ok_or_else(|| ModelError::Invalid("no step to commit".into()))?;
+        let windows = std::mem::take(&mut self.last_segments);
+        self.part.commit_windows(
+            windows
+                .iter()
+                .zip(accepted)
+                .filter(|(s, _)| !s.direct)
+                .map(|(s, rows)| (s.slot, *rows)),
+        );
         for (segment, rows) in accepted.iter().enumerate() {
             record.set_accepted(segment, *rows)?;
         }
