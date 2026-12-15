@@ -48,8 +48,7 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 - **Every unit busy (#209), after the decode step's host overhead is cut:** the discrete GPU does the heavy work, an integrated GPU the misses, and the CPU what only it can do: pipelining the next step's host work, SSD I/O, predicting and reading ahead experts, grammar masks, the prompt cache in the background. Each role is chosen by a measurement at load.
 - **Choice and prompts:**
   - #282 an expert usage profile shipped with the models by name, so the first start is warm;
-  - #172 several prompts in one pass;
-  - #173 a prompt of higher priority beside a paused pass;
+  - #172 several prompts in one pass, and a prompt of a better priority taking over a paused pass;
   - #185 the n-gram table from a file of its own, so one table serves every quant of a model.
 
 **Beside it, the server** (other files, so it runs at the same time). Merged: a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307), and tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
@@ -83,7 +82,7 @@ The dense Qwen4 (step 2), DFlash and the prompt cache on mixtures, and SSD strea
 - **Draft trees, in this order:**
   1. #14 few-row kernels: a step of 8 to 16 rows should cost little more than one. Trees and chains gain only when that holds, on dense and mixture models alike.
   2. #21 draft trees as a shared block: one verification for every drafter (DFlash, MTP, n-gram) and both pipelines, the tree filled from the DFlash lattice with MTP links mixed in, and on mixtures the tree's experts read ahead.
-  3. DFlash on mixtures: #247 a drafter that pays, with the taps of a model with hyper-connections, #22 on a split by layers, #74 its rows on the device.
+  3. DFlash on mixtures: #247 a drafter that pays, with the taps of a model with hyper-connections, #22 on a split by layers and its rows made on the device.
 - **The prompt cache:**
   - #161 resume a prompt at its end: an agent turn asked again;
   - #29 a stop that does not wait for the drive;
@@ -112,14 +111,14 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
 - **The host gate on unified memory**, so integrated GPUs need not split a step at the experts.
 - **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#42).
-- **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), #255 prompt steps bounded by their measured price on a driver with a timeout, #207 one memory pool and a sampler without FP64.
+- **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), prompt steps bounded by their measured price on a driver with a timeout (#42), #207 one memory pool and a sampler without FP64.
 - **The fused read of the stream mixers** on Vulkan, which is correct but still slower than the separate chain (#42).
-- **The rest:** several cards, the image tower, DFlash and `--vram` on Vulkan; tuning on AMD and Intel; #143, #155.
+- **The rest:** several cards, the image tower, DFlash and `--vram` on Vulkan; tuning on AMD and Intel, the warm-up's prices on a cold driver cache (#42); #155.
 
 ## 7. Server and features
 
 - **Models and loading:** #120 several models at once, with no reload between them (its frame is built); for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
-- **Decision mode:** #82, #83 images in a decision.
+- **Decision mode:** #82 forks as rows of one step, images in a decision, and answers that do not depend on the batch.
 - **Running Ares under a supervisor or a dashboard, what is left:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #313 a count of tool calls that could not be read, #86 progress inside a step.
 - **Setup:** #53 preset templates.
 
@@ -137,5 +136,4 @@ When Qwen4-Flash and Qwen4-27B are released and run, **Qwen3.8-Flash-Next and Qw
 
 - #45 LoRA and adapters per task.
 - #46 audio, video and Gemma 4.
-- #85 batch-invariant answers.
 - #320 DeepSeek-V4.1-Flash: a very large mixture on small hardware, whose new parts (compressed K and V shared across layers, a sliding window beside sparse selection, hyper-connections, n-gram tables, a second drafter, FP4 experts) are built as pipeline parts for the models that will share them.
