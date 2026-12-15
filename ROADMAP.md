@@ -27,20 +27,15 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 - **Drafting on mixtures, MTP that never costs:**
   - #21 the drafted rows' experts read ahead (the trees themselves come in step 4);
   - #205 every drafter at once where VRAM allows (on a dense Qwen4 with K and V in RAM: MTP, DFlash and n-gram together), and each drafter's quantization chosen against its size (Q4_K_M, Q3, Q2);
-  - #258 a long prompt beside the MTP block ends with 507 on one card;
+  - #356 the MTP block after a prompt pass agreeing less in the Shared placement;
   - #247 a drafter that costs more than it gains is not used (a window priced by its rows' misses).
-- **The miss path and correctness:**
-  - #183 the 35B's drift from the reference;
-  - #168 near ties in wide steps;
-  - #167 the same expert owners across loads.
 - **Memory and the prompt cache with K and V in RAM:**
   - #194 prompts on a card that cannot lend VRAM;
   - #245 the near pages of K and V for the running request, not idle conversations;
-  - #331 far pages of an older conversation dropped unwritten even when the drive has room; #332 a short side request displacing a long history as the conversation kept;
   - #248 a RAM tier that holds every expert the RAM allows, so prompts stop reading the drive.
-- **Correctness first:** #237 the far pages of a history need room at the prompt cache's floor; #260 a checkpoint's parent deeper than itself; #343 the process holding more than `--ram`; #345 a first start silent for minutes after "loaded" (warm-up and price measurement); #346 page-locked memory on Vulkan bounded by the host-visible heap.
-- **The decode step's host overhead:** #219 graphs made at load, with misses read by the device from page-locked RAM (after Strata).
-- **Long context (128K to 512K and beyond), where decode and prompts fall off faster than Strata's:** #333 the indexer's scores over every key (pooled keys in f16 if the divergence measured against f32 is within the known format noise, else a coarse index first) and the far blocks the copies miss (decode still falls 24 % from 5K to 508K), #327 MTP links over a window of the newest cells instead of the indexer, the prompt indexer's scores on tensor cores, #342 prompt reading that falls 4× in its last quarter near 1M tokens, and #344 RoPE scaling (YaRN) past the model's trained 256K.
+- **Correctness first:** #357 the first request after a load meeting an unread pass; #260 a checkpoint's parent deeper than itself; #343 the process holding more than `--ram`; #345 a first start silent for minutes after "loaded" (warm-up and price measurement); #346 page-locked memory on Vulkan bounded by the host-visible heap.
+- **The decode step's host overhead:** #354 graphs beyond the decode layers (the MTP block's step, prompt passes, the tensor split, a whole step with misses read by the device from page-locked RAM, after Strata).
+- **Long context (128K to 512K and beyond), where decode and prompts fall off faster than Strata's:** #333 the indexer's scores over every key (pooled keys in f16 if the divergence measured against f32 is within the known format noise, else a coarse index first) and the far blocks the copies miss (decode still falls 24 % from 5K to 508K), the prompt indexer's scores on tensor cores, #342 prompt reading that falls 4× in its last quarter near 1M tokens, and #344 RoPE scaling (YaRN) past the model's trained 256K.
 - **Speed, prompts and decode alike:** #304 the next layer enqueued while the current layer computes (streaming its experts alone gained nothing), #251 the delta rule in prompts in chunks on tensor cores, #196 two cards slower than one on long prompts.
 - **Every unit busy (#209), after the decode step's host overhead is cut:** the discrete GPU does the heavy work, an integrated GPU the misses, and the CPU what only it can do: pipelining the next step's host work, SSD I/O, predicting and reading ahead experts, grammar masks, the prompt cache in the background. Each role is chosen by a measurement at load.
 - **Choice and prompts:**
@@ -49,26 +44,26 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 
 **Merged in the speed round:** VRAM copies of the far K and V blocks the indexer picks and the selection of long rows in chunks, 6 to 30 % faster decode from 5K to 508K on one card (#318, #300); a long prompt's n-gram rows read ahead, 14 % faster at 121K; the conversation used last keeps its K and V above the expert tier (#246); a cancel answered right (#267); and the flaky cache and hub tests (#235, #301). The 35B also loads on cards whose driver caps a buffer at 4 GiB (#322, verified on an RX 9070 XT).
 
+**Merged in round 2:** a mixture's decode layers as CUDA graphs, 0.4-0.6 ms a step (#219); prompts on one card 6-19 % faster at 4K-32K and steadier at 121K (a pass's inbox by the cores, passes of equal rows); the tier of experts giving past its allowance before a request ends with 507 (#258); the 35B's drift shown to be the kernels' rounding and near ties judged on every token (#183, #168); the same expert owners across loads (#167); the prompt cache writing far pages late instead of dropping them, choosing the kept conversation by what it holds, and two write-ahead bugs fixed (#331, #332, #237); MTP links over a window of the newest cells, built and measured, off by default as it gained nothing (#327).
+
 **Beside it, the server** (other files, so it runs at the same time). Merged: the n-gram table from a file of its own or by type, so one table serves every quant (#185), a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307), and tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
 
 ## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (after step 1)
 
 Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. Flash needs little beyond its name; the dense ones need two parts first:
-- **K and V in RAM for the dense pipeline,** so a dense Qwen4 takes its context from `--ram` and more of a card is left for its weights.
-- **Images on a dense Qwen4:** #321.
+- **Done in round 2:** K and V in RAM for the dense pipeline, so a dense Qwen4 takes its context from `--ram` (#347), and images on a dense Qwen4 (#321).
+- **Left:** #355 far copies for decode and a far stage for prompts on the dense pipeline.
 
 Then the drive's writes cut to the least (#210, its second half), since the prompt cache already writes to the SSD today and writes wear it:
-- **One store, one write:** a page of K and V that leaves RAM for the drive is the prompt cache's page, and a prefix already stored is not written again.
-- **Write late, and only what is worth keeping:** when RAM must give a page up, never for a short-lived sequence.
-- **Fewer bytes:** a smaller format on the drive where the measurement allows, checkpoints in int8 and one at a prompt's end (#161).
-- **No amplification by the file system,** and the bytes written counted in the log and `/metrics`, with an optional daily budget.
+- **Done in round 2 (#352):** far pages written late, when RAM must give them up; segments allocated at once and without copy-on-write on btrfs; the bytes written counted in the log and `/metrics`, an optional daily budget, and the drive's wear in the self-check.
+- **Fewer bytes:** checkpoints in int8 (or a lossless form) where a measurement allows, and one at a prompt's end (#161).
 
 Then the rest of the rebuild:
 - **A drafter on a card of its own** (a second card or an integrated GPU, CUDA and Vulkan in one process), and DFlash for several sequences at once.
 - **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards, and the split chosen by a measurement at load.
 - **The load's last cleanup:** one load path for both pipelines.
 
-Beside it, the server's tools and grammars (other files, so they run at the same time): #33's rest (the tokens a grammar forces used as drafts, the mask made during the device's step, drifted calls of the JSON form recovered), #141 a string argument with a `maxLength` without the cost of its mask, #142.
+Beside it, the server's tools and grammars: #359 the tokens a grammar forces used as drafts, #358 the mask made during the device's step. Done in round 2 (#353): MTP drafts in a tool call's thinking, about 22 % faster (#142); a `maxLength` string without the cost of its mask (#141); drifted JSON calls read back (#33); a count of calls that could not be read (#313).
 
 ## 3. SSD streaming (after step 2)
 
@@ -120,12 +115,12 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 
 - **Models and loading:** #328 K and V shared between models of the same shape (a base model and its fine-tune, or two quants), opt-in with #43's dial.
 - **Decision mode:** #82 forks as rows of one step, images in a decision, and answers that do not depend on the batch.
-- **Running Ares under a supervisor or a dashboard, what is left:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #313 a count of tool calls that could not be read, #86 progress inside a step.
+- **Running Ares under a supervisor or a dashboard, what is left:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #86 progress inside a step.
 - **Setup:** #53 preset templates.
 
 ## Tests
 
-Hardware checks run between the steps above, not as a step of their own. Test fixes: #301, #155, #168, #224, #235, #259.
+Hardware checks run between the steps above, not as a step of their own. Test fixes: #155, #224, #259.
 
 ## When Qwen4 is complete
 
