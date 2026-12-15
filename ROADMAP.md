@@ -18,7 +18,7 @@ Several models at once (#120) are built. The cards get roles measured at load. T
 
 ## 1. Speed and correctness of the mixtures (now)
 
-Every fix here lands in the rebuilt pipelines and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). It takes in what is general in the study of Basalt's kernels: the stream mixers' read and write in one launch (#193), the chain of a layer's small launches (#265), the delta rule in prompts on tensor cores (#251), DFlash2's taps (#247), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits. The 35B is measured again with the updated MTP block.
+Every fix here lands in the rebuilt pipelines and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). It takes in what is general in the study of Basalt's kernels: the stream mixers' read and write in one launch, the chain of a layer's small launches, the delta rule in prompts on tensor cores (#251), DFlash2's taps (#247), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits. The 35B is measured again with the updated MTP block.
 
 Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one code path. They are meant for ordinary machines: one card first, then two, and a machine with 16 GB of RAM and about 4 GB of VRAM.
 
@@ -36,17 +36,19 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 - **Memory and the prompt cache with K and V in RAM:**
   - #194 prompts on a card that cannot lend VRAM;
   - #245 the near pages of K and V for the running request, not idle conversations;
-  - #246 a long conversation's next turn that loses its tail, and says nothing;
+  - #331 far pages of an older conversation dropped unwritten even when the drive has room; #332 a short side request displacing a long history as the conversation kept;
   - #248 a RAM tier that holds every expert the RAM allows, so prompts stop reading the drive.
 - **Vulkan on AMD:** #322 an expert slot pool larger than a device's largest buffer (4 GiB on AMD's driver) stops the 35B from loading; merged (pools cut by layers), waiting for a run on a real AMD card.
-- **Correctness first:** #267 a cancel answered too late yet the read was cancelled; #237 the far pages of a history need room at the prompt cache's floor; #260 a checkpoint's parent deeper than itself.
+- **Correctness first:** #237 the far pages of a history need room at the prompt cache's floor; #260 a checkpoint's parent deeper than itself.
 - **The decode step's host overhead:** #219 graphs made at load, with misses read by the device from page-locked RAM (after Strata).
-- **Long context (128K to 512K and beyond), where decode and prompts fall off faster than Strata's:** #318 a VRAM cache of the far K and V blocks the indexer picks (the largest part of the decode gap), #300 the indexer's selection of long rows in fewer passes, #327 MTP links over a window of the newest cells instead of the indexer, and the prompt indexer's scores on tensor cores.
-- **Speed, prompts and decode alike:** #304 a prompt streams the next layer's experts while the current layer computes (the largest part of the prompt gap to other engines), #193 the stream mixers' bandwidth, #265 the dense part's small launches, #251 the delta rule in prompts in chunks on tensor cores, #196 two cards slower than one on long prompts.
+- **Long context (128K to 512K and beyond), where decode and prompts fall off faster than Strata's:** #333 the indexer's scores over every key and the far blocks the copies miss (decode still falls 24 % from 5K to 508K), #327 MTP links over a window of the newest cells instead of the indexer, and the prompt indexer's scores on tensor cores.
+- **Speed, prompts and decode alike:** #304 the next layer enqueued while the current layer computes (streaming its experts alone gained nothing), #251 the delta rule in prompts in chunks on tensor cores, #196 two cards slower than one on long prompts.
 - **Every unit busy (#209), after the decode step's host overhead is cut:** the discrete GPU does the heavy work, an integrated GPU the misses, and the CPU what only it can do: pipelining the next step's host work, SSD I/O, predicting and reading ahead experts, grammar masks, the prompt cache in the background. Each role is chosen by a measurement at load.
 - **Choice and prompts:**
   - #282 an expert usage profile shipped with the models by name, so the first start is warm;
   - #172 several prompts in one pass, and a prompt of a better priority taking over a paused pass.
+
+**Merged in the speed round:** VRAM copies of the far K and V blocks the indexer picks and the selection of long rows in chunks, 6 to 30 % faster decode from 5K to 508K on one card (#318, #300); a long prompt's n-gram rows read ahead, 14 % faster at 121K; the conversation used last keeps its K and V above the expert tier (#246); a cancel answered right (#267); and the flaky cache and hub tests (#235, #301). The 35B also loads on cards whose driver caps a buffer at 4 GiB (#322, awaiting a run on AMD).
 
 **Beside it, the server** (other files, so it runs at the same time). Merged: the n-gram table from a file of its own or by type, so one table serves every quant (#185), a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307), and tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
 
