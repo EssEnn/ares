@@ -10,12 +10,6 @@ Ares runs GGUF models of the newest architectures. Today it supports:
 
 Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp` (step 2).
 
-## Done: two pipelines, and Qwen4's parts for both
-
-The code is rebuilt into a mixture pipeline and a dense pipeline, each for every model of its kind, on CUDA and Vulkan. A model adds only its layer graph and its tensors. Qwen4's parts are building blocks both pipelines use: QSA with its indexer, the n-gram table, the gated residual and MTP. The dense Qwen4 already runs and drafts with its MTP block. Both pipelines share one exchange between cards: direct writes where the cards have peer access, page-locked host memory where they do not. A request whose state a check finds wrong ends alone instead of taking the engine down. The design is in `docs/dev/architecture/pipelines.md`.
-
-Several models at once (#120) are built. The cards get roles measured at load. The expert cache is one pool every loaded mixture draws from, and a second mixture can load beside the first under one RAM limit. Each byte of VRAM and RAM goes where it saves a step the most time (#211): to experts, to near pages of K and V, or to the prompt cache, and the pool is shared between models by the same rule. Vulkan keeps K and V in RAM as CUDA does.
-
 ## 1. Speed and correctness of the mixtures (now, beside step 2)
 
 Every fix here lands in the rebuilt pipelines and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). Still open from the study of Basalt's kernels: the delta rule in prompts on tensor cores (#251), DFlash2's taps (#247), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits.
