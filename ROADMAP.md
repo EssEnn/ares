@@ -25,7 +25,7 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 - **K and V in RAM.** Qwen Sparse Attention reads a fixed amount a step, so K and V live in RAM and the VRAM goes to the expert tier.
 - **RAM in a fixed order.** K and V of running sequences come first, then the expert tier, then the prompt cache. The default context follows the RAM. A `--context` the RAM cannot hold, or one that leaves too little for the expert tier or the prompt cache, loads with a warning.
 - **Drafting on mixtures, MTP that never costs:**
-  - #21 the drafted rows' experts read ahead (the trees themselves come in step 3);
+  - #21 the drafted rows' experts read ahead (the trees themselves come in step 4);
   - #205 every drafter at once where VRAM allows (on a dense Qwen4 with K and V in RAM: MTP, DFlash and n-gram together), and each drafter's quantization chosen against its size (Q4_K_M, Q3, Q2);
   - #258 a long prompt beside the MTP block ends with 507 on one card;
   - #247 a drafter that costs more than it gains is not used (a window priced by its rows' misses).
@@ -70,22 +70,7 @@ Then the rest of the rebuild:
 
 Beside it, the server's tools and grammars (other files, so they run at the same time): #33's rest (the tokens a grammar forces used as drafts, the mask made during the device's step, drifted calls of the JSON form recovered), #141 a string argument with a `maxLength` without the cost of its mask, #142.
 
-## 3-5. In parallel, once steps 1 and 2 have landed
-
-The dense Qwen4 (step 2), DFlash and the prompt cache on mixtures, and SSD streaming run side by side: they touch different parts of the mixture pipeline.
-
-## 3. DFlash and the prompt cache on mixtures
-
-- **Draft trees, in this order:**
-  1. #14 few-row kernels: a step of 8 to 16 rows should cost little more than one. Trees and chains gain only when that holds, on dense and mixture models alike.
-  2. #21 draft trees as a shared block: one verification for every drafter (DFlash, MTP, n-gram) and both pipelines, the tree filled from the DFlash lattice with MTP links mixed in, and on mixtures the tree's experts read ahead.
-  3. DFlash on mixtures: #247 a drafter that pays, with the taps of a model with hyper-connections, #22 on a split by layers and its rows made on the device.
-- **The prompt cache:**
-  - #161 resume a prompt at its end: an agent turn asked again;
-  - #29 a stop that does not wait for the drive;
-  - #43 reuse K and V after an edit.
-
-## 4. SSD streaming
+## 3. SSD streaming (after step 2)
 
 A slow drive should not be the user's problem: Strata's speed with much less RAM. This is measured in bytes read a token.
 
@@ -96,6 +81,21 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 - #209 the misses computed on an integrated GPU beside the CPU, by a measurement at load (after #207 and the Vulkan expert shaders).
 - #93 read-ahead within the drive's budget.
 - #94 stand-in experts.
+
+## 4-5. In parallel, once step 3 has landed
+
+DFlash and the prompt cache on mixtures, and the kernels, run side by side: they touch different parts of the engine.
+
+## 4. DFlash and the prompt cache on mixtures
+
+- **Draft trees, in this order:**
+  1. #14 few-row kernels: a step of 8 to 16 rows should cost little more than one. Trees and chains gain only when that holds, on dense and mixture models alike.
+  2. #21 draft trees as a shared block: one verification for every drafter (DFlash, MTP, n-gram) and both pipelines, the tree filled from the DFlash lattice with MTP links mixed in, and on mixtures the tree's experts read ahead.
+  3. DFlash on mixtures: #247 a drafter that pays, with the taps of a model with hyper-connections, #22 on a split by layers and its rows made on the device.
+- **The prompt cache:**
+  - #161 resume a prompt at its end: an agent turn asked again;
+  - #29 a stop that does not wait for the drive;
+  - #43 reuse K and V after an edit.
 
 ## 5. Kernels and dense models
 
