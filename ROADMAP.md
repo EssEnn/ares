@@ -18,7 +18,7 @@ The ground for several models at once (#120) is laid. The cards get roles measur
 
 ## 1. Speed and correctness of the mixtures (now)
 
-Every fix here lands in the rebuilt pipelines and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). It takes in what is general in the study of Basalt's kernels: the stream mixers' read and write in one launch (#193), the chain of a layer's small launches (#265), the delta rule in prompts on tensor cores (#251), DFlash2's taps (#230), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits. The 35B is measured again with the updated MTP block.
+Every fix here lands in the rebuilt pipelines and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). It takes in what is general in the study of Basalt's kernels: the stream mixers' read and write in one launch (#193), the chain of a layer's small launches (#265), the delta rule in prompts on tensor cores (#251), DFlash2's taps (#247), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits. The 35B is measured again with the updated MTP block.
 
 Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one code path. They are meant for ordinary machines: one card first, then two, and a machine with 16 GB of RAM and about 4 GB of VRAM.
 
@@ -37,8 +37,6 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #167 the same expert owners across loads;
   - #166 float experts beyond f16 in a wide step.
 - **Memory and the prompt cache with K and V in RAM:**
-  - #195 short turns after a long history;
-  - #198 a second turn that replays the history;
   - #194 prompts on a card that cannot lend VRAM;
   - #245 the near pages of K and V for the running request, not idle conversations;
   - #246 a long conversation's next turn that loses its tail, and says nothing;
@@ -47,10 +45,9 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 - **Correctness first:** #267 a cancel answered too late yet the read was cancelled; #237 the far pages of a history need room at the prompt cache's floor; #260 a checkpoint's parent deeper than itself.
 - **The decode step's host overhead:** #219 graphs made at load, with misses read by the device from page-locked RAM (after Strata).
 - **Speed, prompts and decode alike:** #318 a VRAM cache of the far K and V blocks the indexer picks (the largest part of the decode gap at long context), #304 a prompt streams the next layer's experts while the current layer computes (the largest part of the prompt gap to other engines), #300 the indexer's selection of long rows in fewer passes, #193 the stream mixers' bandwidth, #265 the dense part's small launches, #251 the delta rule in prompts in chunks on tensor cores, #196 two cards slower than one on long prompts.
-- **Every unit busy (#209), after the decode step's host overhead is cut:** the discrete GPU does the heavy work, an integrated GPU the misses (#208), and the CPU what only it can do: pipelining the next step's host work, SSD I/O, predicting and reading ahead experts, grammar masks, the prompt cache in the background. Each role is chosen by a measurement at load.
+- **Every unit busy (#209), after the decode step's host overhead is cut:** the discrete GPU does the heavy work, an integrated GPU the misses, and the CPU what only it can do: pipelining the next step's host work, SSD I/O, predicting and reading ahead experts, grammar masks, the prompt cache in the background. Each role is chosen by a measurement at load.
 - **Choice and prompts:**
   - #282 an expert usage profile shipped with the models by name, so the first start is warm;
-  - #28 expert pruning's table of similar experts;
   - #172 several prompts in one pass;
   - #173 a prompt of higher priority beside a paused pass;
   - #185 the n-gram table from a file of its own, so one table serves every quant of a model.
@@ -86,7 +83,7 @@ The dense Qwen4 (step 2), DFlash and the prompt cache on mixtures, and SSD strea
 - **Draft trees, in this order:**
   1. #14 few-row kernels: a step of 8 to 16 rows should cost little more than one. Trees and chains gain only when that holds, on dense and mixture models alike.
   2. #21 draft trees as a shared block: one verification for every drafter (DFlash, MTP, n-gram) and both pipelines, the tree filled from the DFlash lattice with MTP links mixed in, and on mixtures the tree's experts read ahead.
-  3. DFlash on mixtures: #230 the taps of a model with hyper-connections, #22 on a split by layers, #74 its rows on the device.
+  3. DFlash on mixtures: #247 a drafter that pays, with the taps of a model with hyper-connections, #22 on a split by layers, #74 its rows on the device.
 - **The prompt cache:**
   - #161 resume a prompt at its end: an agent turn asked again;
   - #29 a stop that does not wait for the drive;
@@ -100,7 +97,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 - #248 and #194 each expert read once per prompt, and a RAM tier that holds every expert the RAM allows.
 - #211 one placement by marginal value: how much of VRAM, RAM and the SSD each layer gives the expert cache and K and V, measured at load and while running (takes in the near pages, the prompt cache's rank, and #210's tiers).
 - #210 K and V streamed from the SSD beyond RAM (the indexer's picks measured for locality first), in the store that step 2 shares with the prompt cache.
-- #208 the misses computed on an integrated GPU beside the CPU, by a measurement at load (after #207 and the Vulkan expert shaders).
+- #209 the misses computed on an integrated GPU beside the CPU, by a measurement at load (after #207 and the Vulkan expert shaders).
 - #93 read-ahead within the drive's budget.
 - #94 stand-in experts.
 
@@ -114,7 +111,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 
 The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
 - **The host gate on unified memory**, so integrated GPUs need not split a step at the experts.
-- **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#216's rest).
+- **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#42).
 - **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), #255 prompt steps bounded by their measured price on a driver with a timeout, #207 one memory pool and a sampler without FP64.
 - **The fused read of the stream mixers** on Vulkan, which is correct but still slower than the separate chain (#42).
 - **The rest:** several cards, the image tower, DFlash and `--vram` on Vulkan; tuning on AMD and Intel; #143, #155.
@@ -128,7 +125,7 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 
 ## Tests
 
-Hardware checks run between the steps above, not as a step of their own. Test fixes: #301, #155, #168, #224, #225, #235, #259.
+Hardware checks run between the steps above, not as a step of their own. Test fixes: #301, #155, #168, #224, #235, #259.
 
 ## When Qwen4 is complete
 
