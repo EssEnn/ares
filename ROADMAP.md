@@ -22,6 +22,8 @@ Every fix here lands in the rebuilt pipelines and serves every mixture (and, whe
 
 **What counts most: agent runs.** A conversation grows turn by turn, so speed work is ranked by two things. First, decode at long context (64K to 512K). Second, the short prefill of each new turn on top of the prompt cache, the time to first token. A fixed 50-turn agent session (`tools/agent-replay.py`) is the yardstick beside the depth runs. Cold prefills of very long prompts are rare and come last.
 
+Next, before step 3, an **agent round**: #245 idle conversations giving their near pages to the running request, #161 an agent turn resumed at its prompt's end (moved up from step 4), #354 the MTP block's step and the rest as graphs, #341 step N+1 queued while step N runs (moved up from step 5), decode at depth on bigger quants and MTP acceptance at depth (#333's comments), and #357 the first request after a load.
+
 Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one code path. They are meant for ordinary machines: one card first, then two, and a machine with 16 GB of RAM and about 4 GB of VRAM.
 
 - **K and V in RAM.** Qwen Sparse Attention reads a fixed amount a step, so K and V live in RAM and the VRAM goes to the expert tier.
@@ -91,7 +93,7 @@ DFlash and the prompt cache on mixtures, and the kernels, run side by side: they
   2. #21 draft trees as a shared block: one verification for every drafter (DFlash, MTP, n-gram) and both pipelines, the tree filled from the DFlash lattice with MTP links mixed in, and on mixtures the tree's experts read ahead.
   3. DFlash on mixtures: #247 a drafter that pays, with the taps of a model with hyper-connections, #22 on a split by layers and its rows made on the device.
 - **The prompt cache:**
-  - #161 resume a prompt at its end: an agent turn asked again;
+  - #161 resume a prompt at its end: an agent turn asked again (in the agent round, before step 3);
   - #29 a stop that does not wait for the drive;
   - #43 reuse K and V after an edit.
 
@@ -99,7 +101,7 @@ DFlash and the prompt cache on mixtures, and the kernels, run side by side: they
 
 - **Measured choices:** #150, #57.
 - **The CPU's share:** #340 AVX-512 forms of the CPU expert kernels and written downs for Q5_K and Q6_K.
-- **Steps in flight:** #341 step N+1 queued while step N runs; #339 two sequence groups' decode rounds in flight on a layer split.
+- **Steps in flight:** #341 step N+1 queued while step N runs (in the agent round, before step 3); #339 two sequence groups' decode rounds in flight on a layer split.
 - **Experts with gate and up in two types:** #27.
 - **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
 
