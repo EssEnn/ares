@@ -36,9 +36,10 @@ pub(crate) trait Yield {
     /// longer holds (waiting a little for what is on its way). `waits` says whether the caller
     /// tries again after this (its wait has not passed): a yield with nothing of its own to give
     /// paces those tries, and returns at once where there is none ([`FarPools::make_room`]).
-    /// Returns whether nothing more comes from it: it holds no more than its allowance, or has
-    /// nothing left it can give.
-    fn give(&mut self, ram: &PinnedRam, waits: bool) -> Result<bool, ModelError>;
+    /// `short` is what the pieces still lack: a yield that may give past its allowance gives
+    /// that (#258). Returns whether nothing more comes from it: it holds no more than its
+    /// allowance, or has nothing left it can give.
+    fn give(&mut self, ram: &PinnedRam, short: u64, waits: bool) -> Result<bool, ModelError>;
 
     /// The K and V found their room and grew: what is above its allowance now (the room they
     /// took may have been the prompt cache's floor) goes, without waiting.
@@ -50,7 +51,7 @@ pub(crate) trait Yield {
 pub(crate) struct NoTier;
 
 impl Yield for NoTier {
-    fn give(&mut self, _ram: &PinnedRam, waits: bool) -> Result<bool, ModelError> {
+    fn give(&mut self, _ram: &PinnedRam, _short: u64, waits: bool) -> Result<bool, ModelError> {
         // Only the machine gives memory back here; a try that is not followed by another has
         // nothing to wait for (review 3: `make_room` asks again after the prompt cache gave way).
         if waits {
@@ -231,7 +232,7 @@ impl FarPools {
                     // What is above its allowance gives way; it tries again what it found busy
                     // before. Nothing more coming from it, what the limit lacks is the prompt
                     // cache's to give (the conductor's), or no one's.
-                    let settled = tier.give(ram, started.elapsed() < wait)?;
+                    let settled = tier.give(ram, short.0, started.elapsed() < wait)?;
                     ram.sweep_checkpoints();
                     if (settled && started.elapsed() >= wait) || started.elapsed() > FAR_WAIT {
                         ram.set_context_target(pools.iter().map(|p| p.locked()).sum());
@@ -285,10 +286,10 @@ mod tests {
     fn no_tier_waits_only_for_a_try_that_follows() {
         let ram = PinnedRam::new(0);
         let started = Instant::now();
-        assert!(NoTier.give(&ram, false).unwrap());
+        assert!(NoTier.give(&ram, 0, false).unwrap());
         assert!(started.elapsed() < NO_TIER_WAIT, "{:?}", started.elapsed());
         let started = Instant::now();
-        assert!(NoTier.give(&ram, true).unwrap());
+        assert!(NoTier.give(&ram, 0, true).unwrap());
         assert!(started.elapsed() >= NO_TIER_WAIT, "{:?}", started.elapsed());
     }
 }

@@ -24,8 +24,8 @@ use ares_cuda::{CacheFormat, Device, Wait, device_count};
 use ares_gguf::Gguf;
 use ares_gpu::GpuDevice;
 use ares_model::qwen4exp::device::{
-    MixtureGpu, ModelOptions, MtpDrafted, Options, Qwen4Exp, Rows, Session, SessionOptions, Spread,
-    Wanted, WorkerLag,
+    MixtureGpu, ModelOptions, MtpDrafted, MtpWindow, Options, Qwen4Exp, Rows, Session,
+    SessionOptions, Spread, Wanted, WorkerLag,
 };
 use ares_model::qwen4exp::reference::Observer;
 use ares_model::qwen4exp::synthetic::{NgramShape, Shape, Synthetic, Types};
@@ -3077,12 +3077,27 @@ fn chains_against_the_reference(
     prompt: &[u32],
     answer: &[u32],
 ) -> Judged {
+    chains_against_the_reference_over(seed, chains, prompt, answer, None)
+}
+
+/// [`chains_against_the_reference`] where the block's links attend over the newest `newest`
+/// cells of their sequence, when given (#327), in the reference as on the device.
+fn chains_against_the_reference_over(
+    seed: u64,
+    chains: &[ares_model::qwen4exp::device::MtpDrafted],
+    prompt: &[u32],
+    answer: &[u32],
+    newest: Option<usize>,
+) -> Judged {
     let gguf = Gguf::open(gguf_path(seed)).unwrap();
     let file = Gguf::open(draft_path(seed)).unwrap();
     let c = Config::from_gguf(&gguf).unwrap();
     let w = Weights::load(&gguf, &c).unwrap();
     let head = MtpWeights::load(&file, &c).unwrap();
-    let reference = Reference::new(&c, &w);
+    let reference = match newest {
+        Some(cells) => Reference::new(&c, &w).newest_cells(c.n_layer, cells),
+        None => Reference::new(&c, &w),
+    };
     let tokens: Vec<u32> = prompt.iter().chain(answer).copied().collect();
     let trunk = reference.window(&SequenceState::new(&c), &tokens, LogitRows::All).unwrap();
     // How far the model's own picks on the device are the reference's from
@@ -3233,6 +3248,107 @@ fn the_mtp_block_drafts_what_the_reference_drafts_on_vulkan() {
     drafts_what_the_reference_drafts("Vulkan", runtime, &model);
 }
 
+/// The MTP block's links over a window of the newest cells (#327): past the window each link
+/// reads the newest cells of its sequence and nothing else, without the indexer's scores and
+/// selection, and drafts what the reference's chain drafts when its block reads the same cells:
+/// with every page in VRAM, and with page 0 alone there and the window held by copies of the
+/// block's far blocks, the prompt read in steps or in a pass that the block follows. A prompt of
+/// three pages, a window of 64 cells (the made-up model's dense limit is 11).
+#[test]
+fn the_mtp_blocks_links_over_a_window_draft_what_the_reference_drafts_over_it() {
+    if !enabled() {
+        return;
+    }
+    let prompt = prompt(300, 3);
+    let cells = 64;
+    for (near, copies, pass) in [(None, 0, false), (Some(1), 1024, false), (Some(1), 1024, true)] {
+        let window = MtpWindow { cells, copies };
+        let (runtime, model) = start_window(1, Placement::One, (near, pass), window);
+        drafts_what_the_reference_drafts_over(
+            &format!("a window of {cells}, near pages {near:?}, a pass {pass}"),
+            runtime,
+            &model,
+            &prompt,
+            (Some(cells as usize), !pass),
+        );
+    }
+}
+
+/// [`the_mtp_blocks_links_over_a_window_draft_what_the_reference_drafts_over_it`] on one Vulkan
+/// device (`ARES_TEST_VULKAN`), which keeps no copies of far blocks: with page 0 alone in VRAM
+/// the window is read where it lies.
+#[test]
+fn the_mtp_blocks_links_over_a_window_draft_what_the_reference_drafts_on_vulkan() {
+    let Some(device) = common::gpu::vulkan() else { return };
+    let prompt = prompt(300, 3);
+    let cells = 64;
+    for near in [None, Some(1)] {
+        let window = MtpWindow { cells, copies: 0 };
+        let (runtime, model) =
+            start_window_on(vec![device.clone()], 1, Placement::One, (near, false), window);
+        drafts_what_the_reference_drafts_over(
+            &format!("Vulkan, a window of {cells}, near pages {near:?}"),
+            runtime,
+            &model,
+            &prompt,
+            (Some(cells as usize), true),
+        );
+    }
+}
+
+/// [`start_drafting_unpriced`] in one placement whose MTP block's links attend over `window`,
+/// with the pages from `near` on beyond VRAM when given, and a prompt read in a pass when
+/// `pass` says so (steps of 16 rows on the parts' own scratch, passes of up to 512).
+fn start_window(
+    seed: u64,
+    placement: Placement,
+    (near, pass): (Option<u32>, bool),
+    window: MtpWindow,
+) -> (Runtime, Arc<Qwen4Exp>) {
+    start_window_on(open_devices(placement), seed, placement, (near, pass), window)
+}
+
+/// [`start_window`] on `devices` of any backend, the ones `placement` names.
+fn start_window_on<D: GpuDevice>(
+    devices: Vec<D>,
+    seed: u64,
+    placement: Placement,
+    (near, pass): (Option<u32>, bool),
+    window: MtpWindow,
+) -> (Runtime, Arc<Qwen4Exp<D::Gpu>>)
+where
+    D::Gpu: MixtureGpu + ares_runtime::Backend,
+{
+    let gguf = Gguf::open(gguf_path(seed)).unwrap();
+    let n_layer = Config::from_gguf(&gguf).unwrap().n_layer;
+    let pages = 16;
+    let mut opts = options(placement, n_layer, pages, MAX_ROWS, if pass { 16 } else { MAX_ROWS });
+    if pass {
+        opts.pass_rows = 512;
+        // Every miss uploaded: the CPU's 8-bit rows move a made-up model's near ties.
+        opts.serve = Serve::Stream;
+    }
+    opts.part.near_pages = near;
+    opts.part.mtp_window = window;
+    let inner = Qwen4Exp::new(gguf, byte_tokenizer(None), "made", &devices, opts, CELLS).unwrap();
+    let inner = inner.with_mtp(Gguf::open(draft_path(seed)).unwrap()).expect("the block fits");
+    let inner = Arc::new(inner);
+    let config = RuntimeConfig {
+        pages,
+        cells_per_page: 128,
+        max_slots: SLOTS,
+        window_rows: 8,
+        warm_up: false,
+        ..RuntimeConfig::default()
+    };
+    let model: Arc<dyn Model> = Arc::new(made(&inner, Cache::On));
+    let mut gpu = GpuConfig::new(&config, &*model);
+    // Room for the tier of experts and the K and V beyond VRAM next to what the executor needs.
+    gpu.ram_limit += 512 << 20;
+    gpu.vram_headroom = 512 << 20;
+    (Runtime::start_gpu(model, devices, config, gpu).expect("the runtime starts"), inner)
+}
+
 /// The model of `runtime` answers a prompt drafting with its MTP block from a filled store, and
 /// each link of the block's chains drafts what the reference's chain drafts from the same cells
 /// (a near tie excepted). Shuts the runtime down.
@@ -3241,18 +3357,33 @@ fn drafts_what_the_reference_drafts<B: MixtureGpu>(
     runtime: Runtime,
     model: &Qwen4Exp<B>,
 ) {
-    let prompt = prompt(21, 3);
+    drafts_what_the_reference_drafts_over(what, runtime, model, &prompt(21, 3), (None, true));
+}
+
+/// [`drafts_what_the_reference_drafts`] for `prompt`, the block's links over the newest
+/// `newest` cells when given, in the reference as on the device (#327); `all_hit`: every pick of
+/// the answer found its expert in a slot (no pass took them).
+fn drafts_what_the_reference_drafts_over<B: MixtureGpu>(
+    what: &str,
+    runtime: Runtime,
+    model: &Qwen4Exp<B>,
+    prompt: &[u32],
+    (newest, all_hit): (Option<usize>, bool),
+) {
     warm(model);
     model.take_mtp_chains();
-    let answer = ask(&runtime, 1, &prompt, 40);
-    assert_nothing_missed(model, "an answer with drafts and filled tiers");
+    let answer = ask(&runtime, 1, prompt, 40);
+    // A pass's loan takes expert slots, whose experts are then missed.
+    if all_hit {
+        assert_nothing_missed(model, "an answer with drafts and filled tiers");
+    }
     let chains = model.take_mtp_chains();
     let counters = runtime.snapshot().expect("the runtime is running").counters;
     let report = model.mtp_report().expect("the model has an MTP block");
     let times = model.mtp_times();
     runtime.shutdown();
     let Judged { compared, agreed, tied, far, flipped, wrong } =
-        chains_against_the_reference(1, &chains, &prompt, &answer);
+        chains_against_the_reference_over(1, &chains, prompt, &answer, newest);
     eprintln!(
         "RES {what}: {} chains of {} links in all; against the reference per link {agreed:?} of \
          {compared:?}, {tied:?} near ties and {far:?} farther ({flipped} first links read \

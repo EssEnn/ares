@@ -428,7 +428,12 @@ impl<B: MixtureGpu> Flow<B> {
         let mut feed = self.lock_feed();
         // The number `begin` knows the step by (see `Qwen4ExpDevice::enqueue_step`) is the
         // record's plus one.
-        self.far.before_step(record, &mut TierYield { feed: &mut feed })?;
+        let mut tier = TierYield::new(&mut feed, false);
+        let prepared = self.far.before_step(record, &mut tier);
+        if prepared.is_err() {
+            tier.log_unsettled(self.log.as_deref());
+        }
+        prepared?;
         if !record.drafts_only() {
             feed.store.grow_ram(1).map_err(|e| invalid(e.to_string()))?;
             // A piece of VRAM more when the watch allows it, for each device.
@@ -447,12 +452,19 @@ impl<B: MixtureGpu> Flow<B> {
     /// room enough) for the conductor, which makes the prompt cache give way and
     /// asks again, or ends a request ([`ares_runtime::Model::make_room`]). The pages
     /// in use from now on are those of `live`, as a record's tables would name them.
-    pub(super) fn make_room(&self, live: &[bool]) -> Result<u64, ModelError> {
+    /// `past`: the prompt cache had nothing more to give, and the tier gives past its
+    /// allowance what the K and V lack, down to its floor
+    /// ([`ares_runtime::Model::make_room_past_allowances`], #258).
+    pub(super) fn make_room(&self, live: &[bool], past: bool) -> Result<u64, ModelError> {
         if self.far.is_empty() {
             return Ok(0);
         }
         let mut feed = self.lock_feed();
-        let short = self.far.make_room(live, &mut TierYield { feed: &mut feed })?;
+        let mut tier = TierYield::new(&mut feed, past);
+        let short = self.far.make_room(live, &mut tier)?;
+        if short > 0 {
+            tier.log_unsettled(self.log.as_deref());
+        }
         if short > 0
             && let Some(log) = &self.log
             && let kept = self.ram.context_kept()
@@ -1087,26 +1099,60 @@ fn stood_still(waited: Duration, moved: u64, at: &mut (u64, Instant), now: Insta
 /// The tier of experts as what gives page-locked memory back to the K and V
 /// beyond VRAM of running sequences (`blocks/far/pools.rs`): it gives what its
 /// allowance no longer holds, as the store is not in a step.
+///
+/// With `past` (the prompt cache had nothing more to give) it gives past its allowance what
+/// the K and V lack, down to its floor (#258). It keeps what it gave and whether it settled,
+/// for the line of a tier that did not ([`TierYield::log_unsettled`]).
 struct TierYield<'a, B: MixtureGpu> {
     feed: &'a mut Feed<B>,
+    past: bool,
+    /// Pieces given over the tries, and when the first try began.
+    gave: usize,
+    started: Option<Instant>,
+    /// The last try: what the pieces lacked, what the tier held and was allowed, and whether
+    /// nothing more came from it.
+    last: Option<(u64, u64, u64, bool)>,
+}
+
+impl<'a, B: MixtureGpu> TierYield<'a, B> {
+    fn new(feed: &'a mut Feed<B>, past: bool) -> Self {
+        Self { feed, past, gave: 0, started: None, last: None }
+    }
+
+    /// A tier that had not settled when the wait for room ended says what it gave over the
+    /// wait and what held it (#258).
+    fn log_unsettled(&self, log: Option<&(dyn Fn(&str) + Send + Sync)>) {
+        let (Some(log), Some((short, held, allowance, false)), Some(started)) =
+            (log, self.last, self.started)
+        else {
+            return;
+        };
+        let by = self.feed.store.ram_held_by();
+        log(&ungiven_line(short, (held, allowance), self.gave, by, started));
+    }
 }
 
 impl<B: MixtureGpu> Yield for TierYield<'_, B> {
-    fn give(&mut self, ram: &PinnedRam, _waits: bool) -> Result<bool, ModelError> {
+    fn give(&mut self, ram: &PinnedRam, short: u64, _waits: bool) -> Result<bool, ModelError> {
+        self.started.get_or_insert_with(Instant::now);
         // The tier gives up what its allowance no longer has room for. It tries again what it
         // found busy before: what is free now goes.
         let store = &mut self.feed.store;
-        let allowance = ram.experts_allowance();
+        let allowance = tier_target(ram.experts_allowance(), store.ram_bytes().0, short, self.past);
         store.set_ram_target(allowance);
         store.retry_floor();
         let given = store.shrink_ram(FAR_SHRINK_WAIT).map_err(|e| invalid(e.to_string()))?;
+        self.gave += given;
         drop(store.take_released());
         if store.ram_at_floor() {
             ram.experts_floor(store.ram_bytes().0);
         }
         // Nothing more comes from the tier: it holds no more than its allowance, or has
         // nothing left it can give.
-        Ok(given == 0 && (store.ram_bytes().0 <= allowance || store.ram_at_floor()))
+        let held = store.ram_bytes().0;
+        let settled = given == 0 && (held <= allowance || store.ram_at_floor());
+        self.last = Some((short, held, allowance, settled));
+        Ok(settled)
     }
 
     fn grown(&mut self, ram: &PinnedRam) -> Result<(), ModelError> {
@@ -1237,6 +1283,41 @@ impl<B: MixtureGpu> VramUser for Flow<B> {
     }
 }
 
+/// What the tier of experts may hold while the far pools lock their pieces: its `allowance`, and
+/// with `past` no more than it holds (`held`) less what the pieces lack (`short`), so that it
+/// gives that past its allowance (#258). The tier keeps its floor either way.
+fn tier_target(allowance: u64, held: u64, short: u64, past: bool) -> u64 {
+    match past {
+        true => allowance.min(held.saturating_sub(short)),
+        false => allowance,
+    }
+}
+
+/// Why the K and V beyond VRAM still lack room when the wait for it ends and the tier of experts
+/// has not settled: it gave nothing although it holds more than its allowance, or it gave `gave`
+/// pieces over the wait but not enough. Names what held the tier at the end.
+fn ungiven_line(
+    short: u64,
+    (held, allowance): (u64, u64),
+    gave: usize,
+    by: Option<String>,
+    started: Instant,
+) -> String {
+    let given = match gave {
+        0 => "gave nothing".to_owned(),
+        n => format!("gave {n} pieces, not enough,"),
+    };
+    format!(
+        "K and V beyond VRAM lack {} of the RAM limit, and the tier of experts {given} in {:.1} s; \
+         it holds {} and may hold {}: {}",
+        Bytes(short),
+        started.elapsed().as_secs_f64(),
+        Bytes(held),
+        Bytes(allowance),
+        by.unwrap_or_else(|| "nothing held it at the end".to_owned()),
+    )
+}
+
 /// The log line of the K and V of the conversation used last (which rank above the tier of
 /// experts, #246) that the prompt cache gives up now: running requests lack `short` bytes of
 /// the RAM limit for theirs, and the tier has nothing more to give. The conversation's next turn
@@ -1287,5 +1368,34 @@ mod tests {
         let line = kept_given_line(3 << 30, 5 << 30);
         assert!(line.contains("3.00 GiB") && line.contains("5.00 GiB"), "{line}");
         assert!(line.contains("reads its history again"), "{line}");
+    }
+
+    /// Past its allowance the tier aims below what it holds by what the far pieces lack, never
+    /// above its allowance; within it, its allowance (#258).
+    #[test]
+    fn past_its_allowance_the_tier_gives_what_the_far_pieces_lack() {
+        let mib = 1 << 20;
+        assert_eq!(tier_target(14_796 * mib, 14_786 * mib, 2 * mib, false), 14_796 * mib);
+        assert_eq!(tier_target(14_796 * mib, 14_786 * mib, 2 * mib, true), 14_784 * mib);
+        assert_eq!(tier_target(100 * mib, 300 * mib, 2 * mib, true), 100 * mib);
+        assert_eq!(tier_target(100 * mib, mib, 2 * mib, true), 0);
+    }
+
+    /// A tier above its allowance that gave nothing says what held it; one that gave pieces but
+    /// not enough says how many, not that it gave nothing.
+    #[test]
+    fn the_line_of_a_tier_that_did_not_settle_names_what_it_gave_and_what_held_it() {
+        let started = Instant::now();
+        let line =
+            ungiven_line(3 << 20, (15 << 30, 14 << 30), 0, Some("a step runs".into()), started);
+        assert!(line.contains("3.0 MiB") && line.contains("15.00 GiB"), "{line}");
+        assert!(line.contains("14.00 GiB") && line.ends_with("a step runs"), "{line}");
+        assert!(line.contains("gave nothing"), "{line}");
+        let line = ungiven_line(3 << 20, (14 << 30, 14 << 30), 12, None, started);
+        assert!(
+            line.contains("gave 12 pieces, not enough") && !line.contains("nothing in"),
+            "{line}"
+        );
+        assert!(line.ends_with("nothing held it at the end"), "{line}");
     }
 }
