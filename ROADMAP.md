@@ -55,8 +55,7 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #173 a prompt of higher priority beside a paused pass;
   - #185 the n-gram table from a file of its own, so one table serves every quant of a model.
 
-**Beside it, the server** (other files, so it runs at the same time). Merged: a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307).
-- **Tools and grammars:** tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
+**Beside it, the server** (other files, so it runs at the same time). Merged: a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307), and tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
 
 ## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (after step 1)
 
