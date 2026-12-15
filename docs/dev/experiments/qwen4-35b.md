@@ -1692,3 +1692,85 @@ What a step still pays with depth, from the tool's breakdown at 768K (above): th
 device time 3.85 ms with the copies against 1.97 at 124K, most of the rest the indexer's block
 scores, which read every pooled key of the context in every step (222 us a layer at 786 432
 cells, 10 layers; `qsa_select_bench`), and the far blocks the copies miss.
+
+## Prompt speed: the n-gram rows and streamed experts (2026-12-14, branch `model/prompt-speed`, #304)
+
+UD-Q4_K_XL on the RTX 4070 alone (`--devices 0 --context 131072 --ram 16G`), greedy, prompts of
+4036, 33689 and 121352 tokens after a warm prompt of 5029; each run under the quiet lock
+exclusive, a fresh server and prompt cache each. Crucial P3 (QLC, no DRAM) holds the model.
+
+**Where a 4K prompt's time goes** (nsys, main + the rows' wait at layer 1, exclusive): 2463 ms
+from the first copy to the last kernel; kernels 1295 ms, uploads 643 ms (13.7 GiB at
+21.3 GiB/s), of them 440 ms with no kernel running, 728 ms with neither. About 640 ms of that
+idle time is the wait for the n-gram rows before layer 1: 16 rows a token, each a 4 KiB read
+(43652 reads for 64576 rows). A 32768-row pass waits 2.2-3.5 s for its 524288 rows (275 k
+reads), and every pass of a long prompt waits again: 11.5 s of the 121K prompt's 59.6 s.
+
+**Streaming alone** (layer L+1's RAM-held experts into transit while L computes, consumed by the
+transit rounds after the record), transit of one or two layers' misses (seconds):
+
+| run (load) | 4K | 32K | 121K |
+|---|---:|---:|---:|
+| off, 1 (9.1) | 2.45 | 17.95 | 59.56 |
+| two layers, 1 (1.1) | 2.55 | 18.34 | 58.97 |
+| one layer, 1 (5.0) | 2.45 | 18.24 | 59.99 |
+| off, 2 (7.2) | 2.50 | 17.91 | 59.32 |
+
+It streamed (the 4K prompt's misses from RAM fell from 5421 to 1397) and gained nothing: the
+trace with two layers has the same 474 ms of uploads alone. The streamed experts still waited
+for the transit rounds, each after the host saw the record and the round before had run. Two
+layers of transit took 280 VRAM slots (3640 to 3360) and brought more drive misses (32K: 327
+to 522).
+
+**The row reader's depth** (32 now; Strata reads 256 at once), streaming off, the rows' wait:
+
+| depth | 4K, ms | 32K, ms |
+|---|---:|---:|
+| 32 | 638, 616 | 2209, 2212 |
+| 128 | 491, 3634 | 404, 7950 |
+| 256 | 3244, 1503 | 323, 401 |
+
+Deeper queues are sometimes five times faster and sometimes far slower on this drive; 32 is
+steady. The depth stays.
+
+**Streamed experts in the first round** (the next layer's first round computes what arrived in
+transit, before its record reaches the host) and **the next pass's rows read ahead**, against
+main, in turn (seconds; `read ahead` has streaming off, `both` has it on with two layers of
+transit):
+
+| run (load) | 4K | 32K | 121K |
+|---|---:|---:|---:|
+| main, 1 (5.1) | 2.44 | 17.83 | 75.73 |
+| read ahead, 1 (3.4) | 7.74 | 22.79 | 51.38 |
+| both, 1 (3.3) | 2.50 | 18.29 | 53.07 |
+| main, 2 (1.8) | 2.44 | 17.83 | 59.16 |
+| read ahead, 2 (9.4) | 2.79 | 19.98 | 53.32 |
+
+The 121K prompt's later passes waited 18-40 ms for their rows instead of 2.1-3.5 s, and the
+prompt took 51-53 s against 59 s (main's first run, 76 s, waited on the drive throughout). At 4K
+and 32K the read ahead was slower than main in both turns: 2.79-7.74 s against 2.44 s, and
+19.98-22.79 s against 17.83 s. These prompts are one pass (the 32K one and a pass of 921 rows,
+whose rows are read ahead while the first computes), and their first pass now waits for its rows
+at layer 1 instead of before layer 0. In the first turn the first pass waited 4.9 s and 7.8 s for
+its rows (the drive busy), and the second turn ran at a load of 9-24; neither cause was checked by
+a repeat. The binary of these runs was `sp-v3` with streaming switched off by a knob
+(`ARES_SP_NOSTREAM=1`), not the branch's last commit. Streaming with the first round gained
+nothing over the read ahead alone, and is left out.
+
+**The branch's last commit against main** (2026-12-15, 02:44-03:24, release builds of 2e421934
+and a64bdeff, one RTX 4070, `--devices 0 --context 131072 --ram 16G`, under `quiet.sh exclusive`;
+each run waited for the 1-minute load to fall below 1.5, or 4 minutes, and the load at its start is
+noted). The runs came in the order below. A main run at 01:21 is left out: it ran while /home's
+btrfs was stalled on metadata space, and took 7.20, 48.51 and 163.59 s.
+
+| run (load) | 4K | 32K | 121K |
+|---|---:|---:|---:|
+| read ahead, 1 (1.41) | 2.41 | 19.07 | 65.02 |
+| main, 1 (1.39) | 3.14 | 21.34 | 71.99 |
+| main, 2 (1.44) | 2.45 | 17.94 | 59.61 |
+| read ahead, 2 (1.46) | 2.41 | 17.15 | 51.24 |
+
+At 4K and 32K the read ahead is not slower: 2.41 s in both runs against 2.45-3.14 s, and
+17.15-19.07 s against 17.94-21.34 s. At 121K the best runs are 51.24 s against 59.61 s (14 % less),
+and the spread between runs of the same binary is 12-14 s. The store's counters agree between the
+sides (RAM misses 4939-4978 at warm-up, 21523-21646 at 121K; drive misses 927-1001 at 121K).

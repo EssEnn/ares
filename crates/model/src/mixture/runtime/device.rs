@@ -316,6 +316,8 @@ impl<B: MixtureGpu> Qwen4ExpDevice<B> {
                     ngram.hold(slot, tokens);
                 }
             }
+            // The rows of a prompt's next step, behind this step's own.
+            ngram.read_hint()?;
         }
         self.windows.clear();
         self.windows

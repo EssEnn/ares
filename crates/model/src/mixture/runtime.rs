@@ -912,6 +912,13 @@ impl<B: MixtureGpu> Model for Qwen4Exp<B> {
         }
     }
 
+    fn prompt_ahead(&self, slot: u32, position: u64, tokens: &[u32]) {
+        if let Some(flow) = self.flow.get() {
+            let position = u32::try_from(position).unwrap_or(u32::MAX);
+            flow.lock_ngram().hint(slot, position, tokens.to_vec());
+        }
+    }
+
     fn idle(&self) {
         if let Some(flow) = self.flow.get() {
             flow.idle();
