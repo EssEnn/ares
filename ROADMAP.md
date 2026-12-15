@@ -14,7 +14,7 @@ Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4ex
 
 The code is rebuilt into a mixture pipeline and a dense pipeline, each for every model of its kind, on CUDA and Vulkan. A model adds only its layer graph and its tensors. Qwen4's parts are building blocks both pipelines use: QSA with its indexer, the n-gram table, the gated residual and MTP. The dense Qwen4 already runs and drafts with its MTP block. Both pipelines share one exchange between cards: direct writes where the cards have peer access, page-locked host memory where they do not. A request whose state a check finds wrong ends alone instead of taking the engine down. The design is in `docs/dev/architecture/pipelines.md`.
 
-The ground for several models at once (#120) is laid. The cards get roles measured at load. The expert cache is one pool every loaded mixture draws from, and a second mixture can load beside the first under one RAM limit. Each byte of VRAM and RAM goes where it saves a step the most time (#211): to experts, to near pages of K and V, or to the prompt cache, and the pool is shared between models by the same rule. Vulkan keeps K and V in RAM as CUDA does.
+Several models at once (#120) are built. The cards get roles measured at load. The expert cache is one pool every loaded mixture draws from, and a second mixture can load beside the first under one RAM limit. Each byte of VRAM and RAM goes where it saves a step the most time (#211): to experts, to near pages of K and V, or to the prompt cache, and the pool is shared between models by the same rule. Vulkan keeps K and V in RAM as CUDA does.
 
 ## 1. Speed and correctness of the mixtures (now)
 
@@ -114,7 +114,7 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 
 ## 7. Server and features
 
-- **Models and loading:** #120 several models at once, with no reload between them (its frame is built); for mixtures, the dense parts on the fastest card and one expert cache across all loaded models, whose share follows which model is in use (#210's K and V on the SSD is what makes it possible on a small machine).
+- **Models and loading:** #328 K and V shared between models of the same shape (a base model and its fine-tune, or two quants), opt-in with #43's dial.
 - **Decision mode:** #82 forks as rows of one step, images in a decision, and answers that do not depend on the batch.
 - **Running Ares under a supervisor or a dashboard, what is left:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #313 a count of tool calls that could not be read, #86 progress inside a step.
 - **Setup:** #53 preset templates.
