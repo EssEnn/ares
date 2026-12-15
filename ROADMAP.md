@@ -81,6 +81,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 - #210 K and V streamed from the SSD beyond RAM (the indexer's picks measured for locality first), in the store that step 2 shares with the prompt cache.
 - #209 the misses computed on an integrated GPU beside the CPU, by a measurement at load (after #207 and the Vulkan expert shaders).
 - #93 read-ahead within the drive's budget.
+- #338 the 35B's n-gram rows held in RAM as an elastic user of `--ram`, so neither the first prompt pass nor decode waits for the drive.
 - #94 stand-in experts.
 
 ## 4-5. In parallel, once step 3 has landed
@@ -101,6 +102,8 @@ DFlash and the prompt cache on mixtures, and the kernels, run side by side: they
 ## 5. Kernels and dense models
 
 - **Measured choices:** #150, #57.
+- **The CPU's share:** #340 AVX-512 forms of the CPU expert kernels and written downs for Q5_K and Q6_K.
+- **Steps in flight:** #341 step N+1 queued while step N runs; #339 two sequence groups' decode rounds in flight on a layer split.
 - **Experts with gate and up in two types:** #27.
 - **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
 
