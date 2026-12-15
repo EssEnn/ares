@@ -1005,7 +1005,8 @@ fn the_far_pages_only_the_cache_holds_give_way_to_the_tier_of_experts() {
     // tier of experts that wants all the limit leaves (the 35B at `--ram 8G`) leaves the
     // cache its floor of two places and no far page: they leave the devices at the next trim.
     // From 2026-11-25 the floor kept the far pages of one request from the tier, with every
-    // page but page 0 in RAM a whole conversation's.
+    // page but page 0 in RAM a whole conversation's. The conversation used last is the one
+    // exception (#246, the next test).
     let mut f = Following::with("keep", true, STATE + RESERVE * PAGE + 64 * PAGE);
     f.cache.far = Some(FarPages { first: 3, page_bytes: PAGE });
     let mut devices = Devices::default();
@@ -1017,10 +1018,56 @@ fn the_far_pages_only_the_cache_holds_give_way_to_the_tier_of_experts() {
     // The tier wants all the room there is.
     f.ram.want_experts(f.ram.limit(), 0);
     f.trimmed(&mut devices);
-    // The floor's places, which no checkpoint uses here, keep a few.
-    let kept = f.ram.context_cached();
+    // The floor's places, which no checkpoint uses here, keep a few; so does the conversation
+    // used last (it ranks above the tier).
+    let kept = f.ram.context_cached() - f.ram.context_kept();
     assert!(kept <= 2 * STATE, "the tier takes their room: {kept}");
     assert!(f.cache.held() <= f.cache.allowance());
+}
+
+#[test]
+fn the_far_pages_of_the_conversation_used_last_rank_above_the_tier_of_experts() {
+    // The owner's rule (2026-12-09, #246): at `--ram 24G` the tier of experts took what the
+    // cache's far pages held, and the next turn of the newest conversation found 198k of 786k
+    // tokens and read the rest again, with nothing in the log. The K and V of the one most
+    // recently used conversation rank above the tier: it gives way for them, and the older
+    // conversations stay prompt cache, the lowest rank.
+    let mut f = Following::with("newest", true, STATE + RESERVE * PAGE + 64 * PAGE);
+    f.cache.far = Some(FarPages { first: 3, page_bytes: PAGE });
+    let mut devices = Devices::default();
+    let texts: Vec<Vec<ChainHash>> = (0..12).map(|i| f.text(i)).collect();
+    f.ram.want_experts(f.ram.limit(), 0);
+    f.trimmed(&mut devices);
+    let kept = f.ram.context_kept();
+    assert!(kept > 0, "the newest conversation's far pages are kept");
+    assert_eq!(kept, f.cache.far_kept);
+    let newest = texts.last().unwrap();
+    assert!(newest.iter().all(|hash| f.cache.index.holds(*hash)), "its pages are cached");
+    let older = &texts[..texts.len() - 1];
+    assert!(
+        older.iter().flatten().filter(|hash| f.cache.index.holds(**hash)).count() < 3 * 11,
+        "the older conversations gave way"
+    );
+    // The tier gives way: what is left of the limit beside the K/V of the newest conversation is
+    // all it may hold.
+    f.ram.set_context_target(f.ram.context_cached());
+    let room = f.ram.limit() - f.ram.context_kept();
+    assert!(f.ram.experts_allowance() <= room, "{}", f.ram.experts_allowance());
+    assert!(f.cache.held() <= f.cache.allowance());
+    // A later conversation takes the rank: the one before it is prompt cache again.
+    let later = f.text(12);
+    f.trimmed(&mut devices);
+    let pages = |f: &Following, hashes: &[ChainHash]| -> Vec<PageId> {
+        hashes.iter().filter_map(|hash| f.cache.index.page(*hash).map(|(page, ..)| page)).collect()
+    };
+    assert!(later.iter().all(|hash| f.cache.index.holds(*hash)));
+    assert!(pages(&f, &later).iter().all(|page| f.cache.far_newest.contains(page)));
+    assert!(pages(&f, newest).iter().all(|page| !f.cache.far_newest.contains(page)));
+    assert_eq!(f.ram.context_kept(), 3 * PAGE);
+    assert_eq!(f.ram.context_kept(), f.cache.far_kept);
+    // A running sequence outranks it (`give_way`): then nothing is kept.
+    f.cache.give_way(&mut f.pool, &mut devices);
+    assert_eq!(f.ram.context_kept(), 0);
 }
 
 #[test]
@@ -1211,18 +1258,27 @@ fn a_trim_keeps_no_far_page_beyond_the_deepest_checkpoint_it_keeps() {
     assert!(f.cache.save(0, history[4], Owner(1), false).taken);
     assert!(f.cache.save(0, history[9], Owner(1), false).taken);
     written(&mut f.cache);
+    // Another conversation was used since: the history is prompt cache, not the one kept (#246).
+    // A conversation that leads nowhere (no checkpoint) is none to keep: it is the newer one,
+    // with a checkpoint at its end.
+    let newer_text = f.text(50);
+    assert!(f.cache.save(1, newer_text[2], Owner(2), false).taken);
+    written(&mut f.cache);
     f.trimmed(&mut devices);
-    assert_eq!(f.ram.context_cached(), 10 * PAGE, "every page leads to a checkpoint");
-    // The tier of experts leaves the cache two places and seven pages: the cut takes pages from
-    // the end, the end's checkpoint with them, until the cache is within its allowance.
+    let (newer, kept) = (3 * PAGE, f.ram.context_kept());
+    assert_eq!(kept, newer, "the newer conversation's far pages");
+    assert_eq!(f.ram.context_cached() - kept, 10 * PAGE, "every page leads to a checkpoint");
+    // The tier of experts leaves the cache three places (the two of the history's and the newer
+    // conversation's) and seven pages: the cut takes pages from the end, the end's checkpoint
+    // with them, until the cache is within its allowance.
     let room = f.ram.limit() - f.ram.used();
-    f.ram.want_experts(room - (2 * STATE + 7 * PAGE), 0);
+    f.ram.want_experts(room - (3 * STATE + 7 * PAGE), 0);
     f.trimmed(&mut devices);
     assert_eq!(f.cache.index.checkpoint(history[9]), None, "the end went");
     assert!(f.cache.index.checkpoint(history[4]).is_some(), "the fifth page's stayed");
     let kept: Vec<bool> = history.iter().map(|hash| f.cache.index.page(*hash).is_some()).collect();
     assert_eq!(kept, [true, true, true, true, true, false, false, false, false, false]);
-    assert_eq!(f.ram.context_cached(), 5 * PAGE, "no page beyond the checkpoint");
+    assert_eq!(f.ram.context_cached() - newer, 5 * PAGE, "no page beyond the checkpoint");
     assert!(f.cache.held() <= f.cache.allowance());
     // A follow-up resumes from the fifth page's checkpoint and replays nothing.
     let chain = f.cache.chain(&tokens);
@@ -1376,7 +1432,9 @@ fn a_run_that_came_back_whole_is_left_to_the_look_after_the_trim() {
     assert!(again.found.computing.is_none(), "the drive was asked again");
     assert_eq!((again.found.pages.len(), again.idle), (3, 3));
     assert_eq!(f.cache.ssd_counters().imports, 1);
-    // After that look it is the prompt cache's like any page nobody holds.
+    // After that look it is the prompt cache's like any page nobody holds, once another
+    // conversation has been used since: the one used last is kept (#246).
+    f.text(30);
     f.trimmed(&mut devices);
     assert!(!f.cache.index.holds(hashes[2]), "the next trim takes it");
 }
@@ -1474,4 +1532,57 @@ fn the_cache_counts_its_places_as_the_books_do_one_by_one() {
     assert!(cache.free_places.contains(5) && !cache.free_places.contains(6));
     assert_eq!(cache.free_places.remove(0), 2);
     assert_eq!(cache.free_places.iter().collect::<Vec<_>>(), [5]);
+}
+
+#[test]
+fn a_run_from_the_drive_ends_at_a_page_whose_parent_left_the_index() {
+    // The pages of a run come in one by one. A page that enters under a name the index no
+    // longer knows would count as the first of a chain and leave the page before it a leaf that
+    // can go while the page lives: the chain is cut (#260). The run ends at it instead.
+    let mut f = Following::new("parent-left");
+    let mut devices = Devices::default();
+    let tokens: Vec<u64> = (0..16).map(|t| 90_000 + t).collect();
+    let chain = f.cache.chain(&tokens);
+    let names = chain.hashes().to_vec();
+    let root = f.cache.root;
+    let mut held = Sequence::new();
+    held.append(&mut f.pool, 4 * u64::from(PER_PAGE)).unwrap();
+    let pages = held.pages().to_vec();
+    let come = |f: &mut Following, id: u64, index: usize, page: PageId| {
+        let parts = f.cache.ram_buffer().expect("a buffer");
+        f.cache.page_in(&mut f.pool, id, index, page.0, parts, true, None);
+    };
+
+    // With its parent in the index, a page enters.
+    let id = f
+        .cache
+        .ssd
+        .as_mut()
+        .unwrap()
+        .test_import(vec![(names[0], root, 1), (names[1], names[0], 2)]);
+    come(&mut f, id, 0, pages[0]);
+    come(&mut f, id, 1, pages[1]);
+    assert!(f.cache.index.page(names[0]).is_some() && f.cache.index.page(names[1]).is_some());
+    assert!(!f.cache.ssd.as_ref().unwrap().test_failed(id));
+
+    // Its parent gone from the index while the run was on its way: the run ends there, and
+    // the page is not in the index.
+    let id = f
+        .cache
+        .ssd
+        .as_mut()
+        .unwrap()
+        .test_import(vec![(names[2], names[1], 3), (names[3], names[2], 4)]);
+    come(&mut f, id, 0, pages[2]);
+    assert!(f.cache.index.page(names[2]).is_some());
+    held.release(&mut f.pool);
+    f.cache.evict(&mut f.pool, u32::MAX);
+    f.cache.settle_leaving(&mut f.pool, &mut devices);
+    assert!(f.cache.index.page(names[2]).is_none(), "the page the run follows left");
+    let mut again = Sequence::new();
+    again.append(&mut f.pool, u64::from(PER_PAGE)).unwrap();
+    come(&mut f, id, 1, again.pages()[0]);
+    assert!(f.cache.index.page(names[3]).is_none(), "it entered under a name nobody knows");
+    assert!(f.cache.ssd.as_ref().unwrap().test_failed(id));
+    again.release(&mut f.pool);
 }
