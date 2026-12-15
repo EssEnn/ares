@@ -16,18 +16,26 @@ The code is rebuilt into a mixture pipeline and a dense pipeline, each for every
 
 Several models at once (#120) are built. The cards get roles measured at load. The expert cache is one pool every loaded mixture draws from, and a second mixture can load beside the first under one RAM limit. Each byte of VRAM and RAM goes where it saves a step the most time (#211): to experts, to near pages of K and V, or to the prompt cache, and the pool is shared between models by the same rule. Vulkan keeps K and V in RAM as CUDA does.
 
+## Done in steps 1 and 2 so far
+
+- **The base of step 1:** K and V of a mixture in RAM, as Qwen Sparse Attention reads a fixed amount a step, so the VRAM goes to the expert tier; RAM in a fixed order (K and V of running sequences, then the expert tier, then the prompt cache), with the default context following the RAM; the stream mixer's read in one launch and a layer's small launches in pairs (from the Basalt study); the 35B with its updated MTP block.
+- **The speed round:** VRAM copies of the far K and V blocks the indexer picks and the selection of long rows in chunks, 6 to 30 % faster decode from 5K to 508K on one card (#318, #300); a long prompt's n-gram rows read ahead, 14 % faster at 121K; the conversation used last keeps its K and V above the expert tier (#246); a cancel answered right (#267); and the flaky cache and hub tests (#235, #301). The 35B also loads on cards whose driver caps a buffer at 4 GiB (#322, verified on an RX 9070 XT).
+- **Round 2, mixtures:** a mixture's decode layers as CUDA graphs, 0.4-0.6 ms a step (#219); prompts on one card 6-19 % faster at 4K-32K and steadier at 121K (a pass's inbox by the cores, passes of equal rows); the tier of experts giving past its allowance before a request ends with 507 (#258); the 35B's drift shown to be the kernels' rounding and near ties judged on every token (#183, #168); the same expert owners across loads (#167); the prompt cache writing far pages late instead of dropping them, choosing the kept conversation by what it holds, and two write-ahead bugs fixed (#331, #332, #237); MTP links over a window of the newest cells, built and measured, off by default as it gained nothing (#327).
+- **Round 2, dense Qwen4:** K and V in RAM for the dense pipeline, so a dense Qwen4 takes its context from `--ram` (#347), and images on a dense Qwen4 (#321).
+- **Round 2, the drive's writes (#352):** far pages written late, when RAM must give them up; segments allocated at once and without copy-on-write on btrfs; the bytes written counted in the log and `/metrics`, an optional daily budget, and the drive's wear in the self-check.
+- **Round 2, tools and grammars (#353):** MTP drafts in a tool call's thinking, about 22 % faster (#142); a `maxLength` string without the cost of its mask (#141); drifted JSON calls read back (#33); a count of calls that could not be read (#313).
+- **The server, beside it:** the n-gram table from a file of its own or by type, so one table serves every quant (#185), a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307), and tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
+
 ## 1. Speed and correctness of the mixtures (now)
 
-Every fix here lands in the rebuilt pipelines and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). It takes in what is general in the study of Basalt's kernels: the stream mixers' read and write in one launch, the chain of a layer's small launches, the delta rule in prompts on tensor cores (#251), DFlash2's taps (#247), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits. The 35B is measured again with the updated MTP block.
+Every fix here lands in the rebuilt pipelines and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). Still open from the study of Basalt's kernels: the delta rule in prompts on tensor cores (#251), DFlash2's taps (#247), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits.
 
 **What counts most: agent runs.** A conversation grows turn by turn, so speed work is ranked by two things. First, decode at long context (64K to 512K). Second, the short prefill of each new turn on top of the prompt cache, the time to first token. A fixed 50-turn agent session (`tools/agent-replay.py`) is the yardstick beside the depth runs. Cold prefills of very long prompts are rare and come last.
 
-Next, before step 3, an **agent round**: #245 idle conversations giving their near pages to the running request, #161 an agent turn resumed at its prompt's end (moved up from step 4), #354 the MTP block's step and the rest as graphs, #341 step N+1 queued while step N runs (moved up from step 5), decode at depth on bigger quants and MTP acceptance at depth (#333's comments), and #357 the first request after a load.
+Running now (round 3): #343, #345 and #346 below, #333's f16 keys with their divergence measured, and the rest of step 2's rebuild. Next, after round 3 and before step 3, an **agent round**: #245 idle conversations giving their near pages to the running request, #161 an agent turn resumed at its prompt's end (moved up from step 4), #354 the MTP block's step and the rest as graphs, #341 step N+1 queued while step N runs (moved up from step 5), decode at depth on bigger quants and MTP acceptance at depth (#333's comments), and #357 the first request after a load.
 
 Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one code path. They are meant for ordinary machines: one card first, then two, and a machine with 16 GB of RAM and about 4 GB of VRAM.
 
-- **K and V in RAM.** Qwen Sparse Attention reads a fixed amount a step, so K and V live in RAM and the VRAM goes to the expert tier.
-- **RAM in a fixed order.** K and V of running sequences come first, then the expert tier, then the prompt cache. The default context follows the RAM. A `--context` the RAM cannot hold, or one that leaves too little for the expert tier or the prompt cache, loads with a warning.
 - **Drafting on mixtures, MTP that never costs:**
   - #21 the drafted rows' experts read ahead (the trees themselves come in step 4);
   - #205 every drafter at once where VRAM allows (on a dense Qwen4 with K and V in RAM: MTP, DFlash and n-gram together), and each drafter's quantization chosen against its size (Q4_K_M, Q3, Q2);
@@ -46,28 +54,19 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #282 an expert usage profile shipped with the models by name, so the first start is warm;
   - #172 several prompts in one pass, and a prompt of a better priority taking over a paused pass.
 
-**Merged in the speed round:** VRAM copies of the far K and V blocks the indexer picks and the selection of long rows in chunks, 6 to 30 % faster decode from 5K to 508K on one card (#318, #300); a long prompt's n-gram rows read ahead, 14 % faster at 121K; the conversation used last keeps its K and V above the expert tier (#246); a cancel answered right (#267); and the flaky cache and hub tests (#235, #301). The 35B also loads on cards whose driver caps a buffer at 4 GiB (#322, verified on an RX 9070 XT).
-
-**Merged in round 2:** a mixture's decode layers as CUDA graphs, 0.4-0.6 ms a step (#219); prompts on one card 6-19 % faster at 4K-32K and steadier at 121K (a pass's inbox by the cores, passes of equal rows); the tier of experts giving past its allowance before a request ends with 507 (#258); the 35B's drift shown to be the kernels' rounding and near ties judged on every token (#183, #168); the same expert owners across loads (#167); the prompt cache writing far pages late instead of dropping them, choosing the kept conversation by what it holds, and two write-ahead bugs fixed (#331, #332, #237); MTP links over a window of the newest cells, built and measured, off by default as it gained nothing (#327).
-
-**Beside it, the server** (other files, so it runs at the same time). Merged: the n-gram table from a file of its own or by type, so one table serves every quant (#185), a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307), and tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
-
 ## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (after step 1)
 
-Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. Flash needs little beyond its name; the dense ones need two parts first:
-- **Done in round 2:** K and V in RAM for the dense pipeline, so a dense Qwen4 takes its context from `--ram` (#347), and images on a dense Qwen4 (#321).
-- **Left:** #355 far copies for decode and a far stage for prompts on the dense pipeline.
+Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. Flash needs little beyond its name. The dense ones still need #355: far copies for decode and a far stage for prompts on the dense pipeline.
 
 Then the drive's writes cut to the least (#210, its second half), since the prompt cache already writes to the SSD today and writes wear it:
-- **Done in round 2 (#352):** far pages written late, when RAM must give them up; segments allocated at once and without copy-on-write on btrfs; the bytes written counted in the log and `/metrics`, an optional daily budget, and the drive's wear in the self-check.
 - **Fewer bytes:** checkpoints in int8 (or a lossless form) where a measurement allows, and one at a prompt's end (#161).
 
-Then the rest of the rebuild:
+Then the rest of the rebuild (running in round 3):
 - **A drafter on a card of its own** (a second card or an integrated GPU, CUDA and Vulkan in one process), and DFlash for several sequences at once.
 - **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards, and the split chosen by a measurement at load.
 - **The load's last cleanup:** one load path for both pipelines.
 
-Beside it, the server's tools and grammars: #359 the tokens a grammar forces used as drafts, #358 the mask made during the device's step. Done in round 2 (#353): MTP drafts in a tool call's thinking, about 22 % faster (#142); a `maxLength` string without the cost of its mask (#141); drifted JSON calls read back (#33); a count of calls that could not be read (#313).
+Beside it, the server's tools and grammars: #359 the tokens a grammar forces used as drafts, #358 the mask made during the device's step.
 
 ## 3. SSD streaming (after step 2)
 
