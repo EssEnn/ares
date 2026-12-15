@@ -38,7 +38,7 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
   - #245 the near pages of K and V for the running request, not idle conversations;
   - #246 a long conversation's next turn that loses its tail, and says nothing;
   - #248 a RAM tier that holds every expert the RAM allows, so prompts stop reading the drive.
-- **Vulkan on AMD:** #322 an expert slot pool larger than a device's largest buffer (4 GiB on AMD's driver) stops the 35B from loading; pools are cut by layers.
+- **Vulkan on AMD:** #322 an expert slot pool larger than a device's largest buffer (4 GiB on AMD's driver) stops the 35B from loading; merged (pools cut by layers), waiting for a run on a real AMD card.
 - **Correctness first:** #267 a cancel answered too late yet the read was cancelled; #237 the far pages of a history need room at the prompt cache's floor; #260 a checkpoint's parent deeper than itself.
 - **The decode step's host overhead:** #219 graphs made at load, with misses read by the device from page-locked RAM (after Strata).
 - **Long context (128K to 512K and beyond), where decode and prompts fall off faster than Strata's:** #318 a VRAM cache of the far K and V blocks the indexer picks (the largest part of the decode gap), #300 the indexer's selection of long rows in fewer passes, #327 MTP links over a window of the newest cells instead of the indexer, and the prompt indexer's scores on tensor cores.
