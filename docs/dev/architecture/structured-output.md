@@ -75,11 +75,15 @@ Such a reply may not end while it thinks:
   there is cut.
 - The sampler writes that mask as bans on the end tokens (`RequestSampler::row`), which the device
   draws the same with: a few entries instead of a word per 32 tokens.
-- Without an interrupt (a schema or a grammar) these rows count as free for the model's drafts
-  (`Guide::free_rows`): the chain is asked for while the reply thinks.
-- With an interrupt and no trigger (`required`, a named function) they stay bound, and the reply
-  takes only the n-gram drafter's drafts while it thinks, until an A/B decides whether the chain
-  pays there (#142).
+- These rows count as free for the model's drafts (`Guide::free_rows`) whatever the structure: the
+  chain is asked for while the reply thinks, with an interrupt (`required`, a named function) as
+  without. The window ends at the closing tag or at the interrupt's text, where the rule binds.
+  (Until #142 the thinking of `required` stayed bound and took only the n-gram drafter's drafts.
+  Measured A B A B, greedy, 8 thinking prompts each as `required` and as a named function,
+  production's Qwen4-35B-A3B preset on the 4070 alone, one sequence: 110.3 and 107.6 tok/s before,
+  133.9 and 131.3 after (medians of the 16 requests of a run), drafts accepted per token 0.30
+  (`required`) and 0.38 (named) before, 0.58 after. On the 27B at production settings: 48 tok/s
+  against 80-86.)
 
 With a trigger (`auto` tools) a reply need not reach the rule and may end in its reasoning.
 llama-server reaches the same for a schema with a grammar over the whole reply. A reasoning that
@@ -196,7 +200,7 @@ Host time on the 0.8B's vocabulary, one core
 | `json_object` | median 2 µs |
 | llama.cpp's `json.gbnf` (read a character at a time, as in llama.cpp) | 6.8 ms a mask, 1.2 ms to compile |
 | a GBNF grammar of a few literals | 3 µs a mask |
-| a string argument of a call with `maxLength: 4000` | median 1.8 ms: a counted repeat is another state at every character, and with the negations that keep the closing tag out the engine's slicer cannot apply ([experiment](../experiments/grammar-counted-strings.md)); a quoted JSON string with the same bound takes 0.05 ms, `minLength` alone costs nothing |
+| a string argument of a call with `maxLength: 4000` | median 0.009 ms (a plain string 0.005 ms), and 0.05 ms to take a token; 2.2 ms before #141, and still 2 ms in its last 128 characters and for a bound under 256. A counted repeat is another state at every character, and with the negations that keep the closing tag out the engine's slicer cannot apply; the cursor makes the masks far from the bound from a twin grammar without it ([experiment](../experiments/grammar-counted-strings.md)). A quoted JSON string with the same bound takes 0.05 ms, `minLength` alone costs nothing |
 
 The mask is worked out on the conductor's thread before the step is launched, one row after the
 other, so it adds to the step. Working it out during the device's step (as vLLM does) is not

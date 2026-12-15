@@ -555,6 +555,31 @@ can be no call (an opener in prose followed by words goes out at once). With
 `parallel_tool_calls: false` the first call is the one; a later drifted or marked call is content.
 The drifted form's pieces are the format's own without white space (`Drift::of`).
 
+**A JSON call without its marker** (the form with one JSON object, `JsonDrift` in `tools/recover.rs`).
+A model whose template writes `<tool_call>{"name": ..., "arguments": {...}}</tool_call>` now and
+then writes the object alone, bare or in a code fence. Where no rule binds, `CallSplitter` holds the
+text from a brace that opens an object whose first key is the name's and whose name is a tool of the
+request, and reads it back when the reply begins with it (white space and the code fence apart) and
+everything from there to the end of the reply is calls:
+
+- nothing but white space and the fence comes before the first object. A reply that explains first
+  ("Here is the format:" and an object) may be showing what a call looks like, and a call the
+  client then runs would be a wrong one; it stays text (`led` in `CallSplitter`). The price: a model
+  that announces its call in a sentence and drifts is not read back;
+- each object has exactly the two keys of the format (any spacing), a tool of the request, and
+  arguments that are an object of that tool's schema (keys of its properties, once, the required
+  ones all there, each value of a kind the schema allows, one of the `enum`, equal to the `const`,
+  within `minimum`/`maximum` and `minLength`/`maxLength`: `ares_grammar::calls::admits`; `pattern`,
+  `format`, the items of arrays and the properties of nested objects are not looked at; no repairs);
+- between the objects and after the last only white space stands, and the fence that closes the one
+  they were opened in. An example inside an explanation, an object with text after it, a fence
+  that is not closed, an unknown tool or an object the end cut all stay text, byte for byte, and
+  count as unread (`ares_unread_tool_calls_total`).
+- With `parallel_tool_calls: false` several objects in a row are text.
+
+The text is held from the brace until decided (calls come out whole when the reply ends; text as
+soon as it can be no call), so a streamed call's arguments come in one fragment.
+
 ### Drafts under the tools' rule
 
 The text with drafts is the text without. A request with tools that may be called has a rule:
@@ -564,9 +589,10 @@ The text with drafts is the text without. A request with tools that may be calle
   one that makes the rule bind (the trigger, also inside the thinking; see
   [Structured output](structured-output.md#drafts)). Inside a call it takes the n-gram drafter's
   drafts alone.
-- With `required` or a named function the thinking rows ban the end tokens without a mask. They
-  stay bound, so the request takes only n-gram drafts while it thinks, until an A/B decides
-  whether model drafts pay there (#142).
+- With `required` or a named function the thinking rows ban the end tokens without a mask and are
+  free for the model's drafts as well (#142): the request takes the chain's drafts while it thinks,
+  up to the token that ends the thinking (the closing tag or the marker of a call), and inside the
+  call the n-gram drafter's alone.
 
 Host tests on the synthetic model: `crates/runtime/tests/tools.rs` (under the rule) and
 `crates/server/tests/tools_engine.rs` (request to answer, whole and streamed the same), each with a
