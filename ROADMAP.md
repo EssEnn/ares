@@ -46,10 +46,9 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 - **Every unit busy (#209), after the decode step's host overhead is cut:** the discrete GPU does the heavy work, an integrated GPU the misses, and the CPU what only it can do: pipelining the next step's host work, SSD I/O, predicting and reading ahead experts, grammar masks, the prompt cache in the background. Each role is chosen by a measurement at load.
 - **Choice and prompts:**
   - #282 an expert usage profile shipped with the models by name, so the first start is warm;
-  - #172 several prompts in one pass, and a prompt of a better priority taking over a paused pass;
-  - #185 the n-gram table from a file of its own, so one table serves every quant of a model.
+  - #172 several prompts in one pass, and a prompt of a better priority taking over a paused pass.
 
-**Beside it, the server** (other files, so it runs at the same time). Merged: a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307), and tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
+**Beside it, the server** (other files, so it runs at the same time). Merged: the n-gram table from a file of its own or by type, so one table serves every quant (#185), a per-request context bound and the context left in every reply (#286, #287), `--check-preset` and `--help-json` (#308, #309), `/metrics` answered during a long step (#311), statistics no longer counted as use for `idle-unload` (#306), a checkpoint without room ending its request with 507 (#305), `qwen35` reading `attention.recurrent_layers` (#307), and tool calls written as one JSON object between tags, as Hermes and Qwen2.5 write them (#33).
 
 ## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (after step 1)
 
