@@ -10,33 +10,15 @@ Ares runs GGUF models of the newest architectures. Today it supports:
 
 Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp` (step 2).
 
-## 1. Speed and correctness of the mixtures (now, beside step 2)
-
-Every fix here lands in the rebuilt pipelines and serves every mixture (and, where it is a Qwen4 part, the dense Qwen4 too). Still open from the study of Basalt's kernels: the delta rule in prompts on tensor cores (#251), DFlash2's taps (#247), weight tiles read ahead in a ring for prompts and the experts of a decode step, and the draft head's top tokens without writing its logits.
+## 1. Speed and correctness of the mixtures (now, in round 3, beside step 2)
 
 **What counts most: agent runs.** A conversation grows turn by turn, so speed work is ranked by two things. First, decode at long context (64K to 512K). Second, the short prefill of each new turn on top of the prompt cache, the time to first token. A fixed 50-turn agent session (`tools/agent-replay.py`) is the yardstick beside the depth runs. Cold prefills of very long prompts are rare and come last.
 
-Running now in round 3: #343, #345 and #346 below, and #333's f16 keys with their divergence measured.
-
-Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one code path. They are meant for ordinary machines: one card first, then two, and a machine with 16 GB of RAM and about 4 GB of VRAM.
-
-- **Drafting on mixtures, MTP that never costs:**
-  - #21 the drafted rows' experts read ahead (the trees themselves come in step 4);
-  - #205 every drafter at once where VRAM allows (on a dense Qwen4 with K and V in RAM: MTP, DFlash and n-gram together), and each drafter's quantization chosen against its size (Q4_K_M, Q3, Q2);
-  - #356 the MTP block after a prompt pass agreeing less in the Shared placement;
-  - #247 a drafter that costs more than it gains is not used (a window priced by its rows' misses).
-- **Memory and the prompt cache with K and V in RAM:**
-  - #194 prompts on a card that cannot lend VRAM;
-  - #245 the near pages of K and V for the running request, not idle conversations;
-  - #248 a RAM tier that holds every expert the RAM allows, so prompts stop reading the drive.
-- **Correctness first:** #357 the first request after a load meeting an unread pass; #260 a checkpoint's parent deeper than itself; #343 the process holding more than `--ram`; #345 a first start silent for minutes after "loaded" (warm-up and price measurement); #346 page-locked memory on Vulkan bounded by the host-visible heap.
-- **The decode step's host overhead:** #354 graphs beyond the decode layers (the MTP block's step, prompt passes, the tensor split, a whole step with misses read by the device from page-locked RAM, after Strata).
-- **Long context (128K to 512K and beyond), where decode and prompts fall off faster than Strata's:** #333 the indexer's scores over every key (pooled keys in f16 if the divergence measured against f32 is within the known format noise, else a coarse index first) and the far blocks the copies miss (decode still falls 24 % from 5K to 508K), the prompt indexer's scores on tensor cores, and #344 RoPE scaling (YaRN) past the model's trained 256K. Last, as it concerns cold prefills only: #342 prompt reading that falls 4× in its last quarter near 1M tokens.
-- **Speed, prompts and decode alike:** #304 the next layer enqueued while the current layer computes (streaming its experts alone gained nothing), #251 the delta rule in prompts in chunks on tensor cores, #196 two cards slower than one on long prompts.
-- **Every unit busy (#209), after the decode step's host overhead is cut:** the discrete GPU does the heavy work, an integrated GPU the misses, and the CPU what only it can do: pipelining the next step's host work, SSD I/O, predicting and reading ahead experts, grammar masks, the prompt cache in the background. Each role is chosen by a measurement at load.
-- **Choice and prompts:**
-  - #282 an expert usage profile shipped with the models by name, so the first start is warm;
-  - #172 several prompts in one pass, and a prompt of a better priority taking over a paused pass.
+Running in round 3:
+- #333 the indexer's pooled keys in f16, with their divergence against f32 measured first (else a coarse index), and decode at depth beside it;
+- #343 the process holding more than `--ram`;
+- #345 a first start silent for minutes after "loaded" (warm-up and price measurement);
+- #346 page-locked memory on Vulkan bounded by the host-visible heap.
 
 ## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (now, beside step 1)
 
@@ -60,7 +42,9 @@ Agent runs count most: decode at long context and the short prefill of each turn
 - #354 the MTP block's step and the rest as graphs;
 - #341 step N+1 queued while step N runs (moved up from step 5);
 - decode at depth on bigger quants and MTP acceptance at depth (#333's comments);
-- #357 the first request after a load.
+- #304 the next layer enqueued while the current layer computes, and #251 the delta rule in prompts in chunks on tensor cores: a turn's prefill (Strata reads a 16K prompt about twice as fast);
+- #356 the MTP block after a prompt pass agreeing less in the Shared placement;
+- #357 the first request after a load, and #260 a checkpoint's parent deeper than itself.
 
 ## 3. SSD streaming (after the agent round)
 
@@ -74,6 +58,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 - #93 read-ahead within the drive's budget.
 - #338 the 35B's n-gram rows held in RAM as an elastic user of `--ram`, so neither the first prompt pass nor decode waits for the drive.
 - #94 stand-in experts.
+- #282 an expert usage profile shipped with the models by name, so the first start is warm.
 
 ## 4-5. In parallel, once step 3 has landed
 
@@ -85,16 +70,18 @@ DFlash and the prompt cache on mixtures, and the kernels, run side by side: they
   1. #14 few-row kernels: a step of 8 to 16 rows should cost little more than one. Trees and chains gain only when that holds, on dense and mixture models alike.
   2. #21 draft trees as a shared block: one verification for every drafter (DFlash, MTP, n-gram) and both pipelines, the tree filled from the DFlash lattice with MTP links mixed in, and on mixtures the tree's experts read ahead.
   3. DFlash on mixtures: #247 a drafter that pays, with the taps of a model with hyper-connections, #22 on a split by layers and its rows made on the device.
+  4. #205 every drafter at once where VRAM allows (MTP, DFlash and n-gram together), and each drafter's quantization chosen against its size.
 - **The prompt cache:**
-  - #161 resume a prompt at its end: an agent turn asked again (in the agent round, before step 3);
-  - #29 a stop that does not wait for the drive;
+    - #29 a stop that does not wait for the drive;
   - #43 reuse K and V after an edit.
 
 ## 5. Kernels and dense models
 
 - **Measured choices:** #150, #57.
+- **From the study of Basalt's kernels:** weight tiles read ahead in a ring for prompts and the experts of a decode step, the draft head's top tokens without writing its logits, and the prompt indexer's scores on tensor cores.
+- **Two cards:** #196 two cards read long prompts of the 35B slower than one.
 - **The CPU's share:** #340 AVX-512 forms of the CPU expert kernels and written downs for Q5_K and Q6_K.
-- **Steps in flight:** #341 step N+1 queued while step N runs (in the agent round, before step 3); #339 two sequence groups' decode rounds in flight on a layer split.
+- **Steps in flight:** #339 two sequence groups' decode rounds in flight on a layer split.
 - **Experts with gate and up in two types:** #27.
 - **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
 
@@ -111,6 +98,7 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 ## 7. Server and features
 
 - **Models and loading:** #328 K and V shared between models of the same shape (a base model and its fine-tune, or two quants), opt-in with #43's dial.
+- **Prompts:** #172 several prompts in one pass, and a prompt of a better priority taking over a paused pass.
 - **Decision mode:** #82 forks as rows of one step, images in a decision, and answers that do not depend on the batch.
 - **Running Ares under a supervisor or a dashboard, what is left:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM, #86 progress inside a step.
 - **Setup:** #53 preset templates.
@@ -125,6 +113,8 @@ When Qwen4-Flash and Qwen4-27B are released and run, **Qwen3.8-Flash-Next and Qw
 
 ## Later
 
+- #344 RoPE scaling (YaRN) past the model's trained 256K.
+- #342 prompt reading that falls 4× in its last quarter near 1M tokens (cold prefills only).
 - #314 tagged releases with a Linux CUDA build, once the engine is ready for a release.
 
 - #45 LoRA and adapters per task.
