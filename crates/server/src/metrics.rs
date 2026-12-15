@@ -94,6 +94,7 @@ fn drafting_gauges(drafting: &crate::models::Drafting) -> String {
 /// The counters and gauges of `GET /metrics`.
 fn stats_text(stats: &ares_api::EngineStats) -> String {
     let (ram, ssd) = (&stats.ram, &stats.ssd);
+    let far = &stats.far_blocks;
     let rows: &[(&str, &str, &str, u64)] = &[
         (
             "cache_transfer_nanoseconds_total",
@@ -249,6 +250,38 @@ fn stats_text(stats: &ares_api::EngineStats) -> String {
             "counter",
             "Graph instances the driver could not make at the first try",
             stats.graph_failures,
+        ),
+        (
+            "far_block_reads_total",
+            "counter",
+            "Blocks of K and V beyond VRAM that the rows of steps read, a block counted for every \
+             row that reads it",
+            far.reads,
+        ),
+        (
+            "far_block_hits_total",
+            "counter",
+            "Of the far blocks read, those read from a copy in VRAM that was there or that the \
+             step made for another row",
+            far.hits,
+        ),
+        (
+            "far_block_copies_total",
+            "counter",
+            "Far blocks of K and V copied over the link into VRAM",
+            far.copies,
+        ),
+        (
+            "far_block_short_total",
+            "counter",
+            "Steps of a layer that missed more far blocks than the copies had slots for",
+            far.short,
+        ),
+        (
+            "far_block_in_place_total",
+            "counter",
+            "Of the far blocks read, those that got no copy and were read over the link",
+            far.in_place,
         ),
         ("prompt_tokens_total", "counter", "Prompt tokens computed", stats.prompt_tokens),
         ("generated_tokens_total", "counter", "Tokens generated", stats.generated_tokens),

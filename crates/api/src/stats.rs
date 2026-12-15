@@ -196,6 +196,29 @@ pub struct EngineStats {
     pub graph_instances: u64,
     #[serde(default)]
     pub graph_failures: u64,
+    /// The copies in VRAM of the far blocks of K and V the decode steps read, for a model that
+    /// keeps K and V beyond VRAM and such copies.
+    #[serde(default)]
+    pub far_blocks: FarBlockStats,
+}
+
+/// What the copies in VRAM of the far blocks of K and V did since the engine started (#318):
+/// summed over the attention layers and devices.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarBlockStats {
+    /// Blocks of K and V beyond VRAM that the rows of steps read (a block a row reads counted
+    /// for every row): `reads = hits + copies + in_place`.
+    pub reads: u64,
+    /// The reads from a copy in VRAM that was there or that the step made for another row.
+    pub hits: u64,
+    /// Blocks copied over the link into VRAM (the read that missed counted here).
+    pub copies: u64,
+    /// Steps of a layer that missed more blocks than the copies had slots for (the rest read
+    /// over the link).
+    pub short: u64,
+    /// The reads of blocks that got no slot, over the link.
+    #[serde(default)]
+    pub in_place: u64,
 }
 
 impl EngineStats {
