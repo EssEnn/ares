@@ -109,6 +109,7 @@ DFlash and the prompt cache on mixtures, and the kernels, run side by side: they
 ## 6. Vulkan: speed and what is left
 
 The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
+- **First, a study of llama.cpp's Vulkan backend:** the driver workarounds, the per-vendor and per-architecture paths (AMD RDNA and GCN, Intel Arc and integrated, NVIDIA on Vulkan, Apple via MoltenVK), the memory heaps, GTT and host imports, the submission and synchronisation patterns, the subgroup and cooperative-matrix choices, and the bugs their users filed per driver. Each one is checked against Ares, so that problems they already met on AMD and Intel (such as #345 and #346) are found here first. The findings become issues of this step.
 - **The host gate on unified memory**, so integrated GPUs need not split a step at the experts.
 - **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#42).
 - **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), prompt steps bounded by their measured price on a driver with a timeout (#42), #207 one memory pool and a sampler without FP64.
