@@ -27,15 +27,12 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 - **Drafting on mixtures, MTP that never costs:**
   - #21 the drafted rows' experts read ahead (the trees themselves come in step 3);
   - #205 every drafter at once where VRAM allows (on a dense Qwen4 with K and V in RAM: MTP, DFlash and n-gram together), and each drafter's quantization chosen against its size (Q4_K_M, Q3, Q2);
-  - #192 the MTP block's experts in the tiers, and what the block still costs;
   - #258 a long prompt beside the MTP block ends with 507 on one card;
   - #247 a drafter that costs more than it gains is not used (a window priced by its rows' misses).
-  - #231 the drafter's first-load measurement that fails on 16 GB cards.
 - **The miss path and correctness:**
   - #183 the 35B's drift from the reference;
   - #168 near ties in wide steps;
-  - #167 the same expert owners across loads;
-  - #166 float experts beyond f16 in a wide step.
+  - #167 the same expert owners across loads.
 - **Memory and the prompt cache with K and V in RAM:**
   - #194 prompts on a card that cannot lend VRAM;
   - #245 the near pages of K and V for the running request, not idle conversations;
@@ -58,12 +55,11 @@ Qwen4-35B-A3B shares its architecture with Flash-Next, and both run through one 
 Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. Flash needs little beyond its name; the dense ones need two parts first:
 - **K and V in RAM for the dense pipeline,** so a dense Qwen4 takes its context from `--ram` and more of a card is left for its weights.
 - **Images on a dense Qwen4:** #321.
-- **For Qwen4-27B:** #254 an indexer of 16 heads of 256, if the released model keeps transformers' default.
 
 Then the drive's writes cut to the least (#210, its second half), since the prompt cache already writes to the SSD today and writes wear it:
 - **One store, one write:** a page of K and V that leaves RAM for the drive is the prompt cache's page, and a prefix already stored is not written again.
 - **Write late, and only what is worth keeping:** when RAM must give a page up, never for a short-lived sequence.
-- **Fewer bytes:** a smaller format on the drive where the measurement allows, checkpoints in int8 (#19) and one at a prompt's end (#161).
+- **Fewer bytes:** a smaller format on the drive where the measurement allows, checkpoints in int8 and one at a prompt's end (#161).
 - **No amplification by the file system,** and the bytes written counted in the log and `/metrics`, with an optional daily budget.
 
 Then the rest of the rebuild:
