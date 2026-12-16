@@ -10,41 +10,34 @@ Ares runs GGUF models of the newest architectures. Today it supports:
 
 Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp` (step 2).
 
-## 1. Speed and correctness of the mixtures (now, in round 3, beside step 2)
+## 1. Agent round (next)
 
 **What counts most: agent runs.** A conversation grows turn by turn, so speed work is ranked by two things. First, decode at long context (64K to 512K). Second, the short prefill of each new turn on top of the prompt cache, the time to first token. A fixed 50-turn agent session (`tools/agent-replay.py`) is the yardstick beside the depth runs. Cold prefills of very long prompts are rare and come last.
 
-Running in round 3:
-- #333 the indexer's pooled keys in f16, with their divergence against f32 measured first (else a coarse index), and decode at depth beside it;
-- #343 the process holding more than `--ram`;
-- #345 a first start silent for minutes after "loaded" (warm-up and price measurement);
-- #346 page-locked memory on Vulkan bounded by the host-visible heap.
+First the bugs that stop or skew an agent session:
+- #361 a step waiting forever on expert slots the RAM tier is giving back (agent sessions on the 35B get stuck);
+- #357 the first request after a load, and #260 a checkpoint's parent deeper than itself;
+- #362 the 35B's greedy reply differing from load to load, and #363 the plan for far-block copies flipping from start to start.
 
-## 2. Ready for the coming Qwen4 models, and the rest of the rebuild (now, beside step 1)
+Then speed:
+- #245 idle conversations giving their near pages to the running request;
+- #161 an agent turn resumed at its prompt's end;
+- #354 the MTP block's step and the rest as graphs;
+- #341 step N+1 queued while step N runs;
+- #333 decode at depth: the indexer's pooled keys in f16 (built, `--keys f16`, 10 to 13 % faster at 512K; the default is the owner's call), bigger quants losing decode with depth, and MTP acceptance at depth;
+- #304 the next layer enqueued while the current layer computes, and #251 the delta rule in prompts in chunks on tensor cores: a turn's prefill (Strata reads a 16K prompt about twice as fast);
+- #366 on two cards, the split by layers chosen where it is faster (a next turn on the cache 2.1 times as fast);
+- #356 the MTP block after a prompt pass agreeing less in the Shared placement.
 
-Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. Flash needs little beyond its name. The dense ones still need #355: far copies for decode and a far stage for prompts on the dense pipeline.
+Waiting for a check on other hardware: #345 and #346 on an AMD card (built), #343 on a 62 GiB machine (built).
 
-Then the drive's writes cut to the least (#210, its second half), since the prompt cache already writes to the SSD today and writes wear it:
-- **Fewer bytes:** checkpoints in int8 (or a lossless form) where a measurement allows, and one at a prompt's end (#161).
+## 2. Ready for the coming Qwen4 models (beside the agent round)
 
-Then the rest of the rebuild (running in round 3):
-- **A drafter on a card of its own** (a second card or an integrated GPU, CUDA and Vulkan in one process), and DFlash for several sequences at once.
-- **Every split for every model:** tensor and layer split for mixtures and dense models, with and without peer access, over any number of cards, and the split chosen by a measurement at load.
-- **The load's last cleanup:** one load path for both pipelines.
+Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. Flash needs little beyond its name. The dense ones still need #355: far copies for decode and a far stage for prompts on the dense pipeline, and #365 a tensor split that beats the split by layers.
+
+The drive's writes cut to the least (#210, its second half): checkpoints in int8 (or a lossless form) where a measurement allows, and one at a prompt's end.
 
 Beside it, the server's tools and grammars: #359 the tokens a grammar forces used as drafts, #358 the mask made during the device's step.
-
-## Agent round (after round 3, before step 3)
-
-Agent runs count most: decode at long context and the short prefill of each turn on the prompt cache. This round takes what speeds them up, measured with a fixed 50-turn agent session (`tools/agent-replay.py`) and depth runs:
-- #245 idle conversations giving their near pages to the running request;
-- #161 an agent turn resumed at its prompt's end (moved up from step 4);
-- #354 the MTP block's step and the rest as graphs;
-- #341 step N+1 queued while step N runs (moved up from step 5);
-- decode at depth on bigger quants and MTP acceptance at depth (#333's comments);
-- #304 the next layer enqueued while the current layer computes, and #251 the delta rule in prompts in chunks on tensor cores: a turn's prefill (Strata reads a 16K prompt about twice as fast);
-- #356 the MTP block after a prompt pass agreeing less in the Shared placement;
-- #357 the first request after a load, and #260 a checkpoint's parent deeper than itself.
 
 ## 3. SSD streaming (after the agent round)
 
@@ -93,6 +86,7 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 - **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#42).
 - **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), prompt steps bounded by their measured price on a driver with a timeout (#42), #207 one memory pool and a sampler without FP64.
 - **The fused read of the stream mixers** on Vulkan, which is correct but still slower than the separate chain (#42).
+- **First starts:** #367 the kernels' pipelines made in parallel.
 - **The rest:** several cards, the image tower, DFlash and `--vram` on Vulkan; tuning on AMD and Intel, the warm-up's prices on a cold driver cache (#42); #155.
 
 ## 7. Server and features
@@ -105,7 +99,7 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 
 ## Tests
 
-Hardware checks run between the steps above, not as a step of their own. Test fixes: #155, #224, #259.
+Hardware checks run between the steps above, not as a step of their own. Test fixes: #155, #224, #259, #364.
 
 ## When Qwen4 is complete
 
