@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ares_core::units::Bytes;
-use ares_cuda::CacheFormat;
+use ares_cuda::{CacheFormat, KeyFormat};
 use ares_gguf::Gguf;
 use ares_gpu::GpuDevice;
 use ares_model::dense::{
@@ -496,6 +496,18 @@ impl Asked {
             return Err(refuse(format!("--mmproj: {} takes no image tower", kind.name)));
         }
         let kv = options.kv.unwrap_or(Options::default().kv);
+        // The dense pipeline keeps an indexer's pooled keys in f32 (#333).
+        match options.keys {
+            Some(_) if dense_limit(config).is_none() => {
+                return Err(refuse("--keys does nothing for this model: it has no indexer"));
+            }
+            Some(KeyFormat::F16) => {
+                return Err(refuse(
+                    "--keys f16: the dense pipeline keeps the indexer's pooled keys in f32",
+                ));
+            }
+            _ => {}
+        }
         let parallel = options.parallel.unwrap_or(DEFAULT_PARALLEL);
         if parallel == 0 {
             return Err(refuse("--parallel must be at least 1"));
@@ -1638,7 +1650,8 @@ mod tests {
         let dense =
             Synthetic { shape: Made { ngram: None, ..Made::small_dense() }, ..Synthetic::small(3) };
         let open = |name: &str, bytes: Vec<u8>| {
-            let path = std::env::temp_dir().join(format!("ares-server-dense-{name}.gguf"));
+            let path = std::env::temp_dir()
+                .join(format!("ares-server-dense-{name}-{}.gguf", std::process::id()));
             std::fs::write(&path, bytes).unwrap();
             Gguf::open(&path).unwrap()
         };
@@ -1667,7 +1680,8 @@ mod tests {
     fn a_dense_qwen4_no_single_device_holds_is_split_by_layers_unless_asked() {
         use ares_model::qwen4exp::synthetic::{Shape as Made, Synthetic};
         let made = Synthetic { shape: Made::small_dense_kernels(), ..Synthetic::small(3) };
-        let path = std::env::temp_dir().join("ares-server-dense-qwen4-split.gguf");
+        let path = std::env::temp_dir()
+            .join(format!("ares-server-dense-qwen4-split-{}.gguf", std::process::id()));
         std::fs::write(&path, made.bytes_merged(None, true)).unwrap();
         let gguf = Gguf::open(&path).unwrap();
         let options = LoadOptions { parallel: Some(64), ..LoadOptions::new("dense.gguf") };
@@ -1709,7 +1723,8 @@ mod tests {
         use ares_model::qwen4exp::Architecture;
         use ares_model::qwen4exp::synthetic::{Shape as Made, Synthetic};
         let made = Synthetic { shape: Made::small_dense_kernels(), ..Synthetic::small(5) };
-        let path = std::env::temp_dir().join("ares-server-dense-qwen4-ram.gguf");
+        let path = std::env::temp_dir()
+            .join(format!("ares-server-dense-qwen4-ram-{}.gguf", std::process::id()));
         std::fs::write(&path, made.bytes_merged(None, true)).unwrap();
         let gguf = Gguf::open(&path).unwrap();
         assert!(plan::AttentionKind::of(&gguf).kv_in_ram());
