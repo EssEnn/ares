@@ -4,7 +4,8 @@
 //! ```text
 //! qwen4exp_run --model FIRST_PART.gguf [--devices 0,1] [--cells 4096]
 //!     [--ram-gib 8] [--headroom-mib 256] [--bounds 0,24,48] [--keys f32|f16]
-//!     [--spread auto|layers|tensor] [--mixer 0] [--core-share 0.6] [--shared mixer|worker]
+//!     [--spread auto|trial|layers|tensor] [--mixer 0] [--core-share 0.6]
+//!     [--shared mixer|worker]
 //!     [--owners rule|routing] [--worker-picks 0.35]
 //!     [--placement] [--read-time] [--profile A.q4route,B.q4route]
 //!     [--check DIR/NAME,...] [--chat] [--generate 64]
@@ -22,7 +23,8 @@
 //!   the device that holds the streams, `--core-share` its share of the
 //!   recurrent heads, `--shared` who computes the shared expert; what is not
 //!   given is measured at load). `auto`, the default, takes `tensor` when
-//!   the devices can write each other's memory. `--owners routing` divides
+//!   two devices can write each other's memory; `trial` times every layer
+//!   against the split by layers at load and keeps the faster. `--owners routing` divides
 //!   the experts between the two by the routing `--profile` gives instead of
 //!   the fixed rule; `--worker-picks` is the share of the picks the worker's
 //!   experts are to get then.
@@ -893,13 +895,15 @@ fn run() -> Result<(), AnyError> {
         headroom: args.headroom_mib << 20,
         spread: match args.spread.as_str() {
             "auto" => Spread::Auto,
+            "trial" => Spread::Trial,
             "layers" => Spread::Layers,
             "tensor" => Spread::Tensor {
                 mixer: args.mixer,
                 core_share: args.core_share,
                 shared_on_mixer: args.shared.as_deref().map(|s| s == "mixer"),
+                worker_shares: None,
             },
-            other => return Err(format!("--spread {other}: auto, layers or tensor").into()),
+            other => return Err(format!("--spread {other}: auto, trial, layers or tensor").into()),
         },
         bounds: args.bounds.clone(),
         serve: args.serve,
@@ -948,18 +952,22 @@ fn run() -> Result<(), AnyError> {
         let placement = match (&opts.model.spread, &opts.model.bounds) {
             // Without a session nothing is measured: what is not given is
             // the first device and an even share.
-            (Spread::Tensor { mixer, core_share, shared_on_mixer }, _) => Placement::tensor(
-                &c,
-                &w,
-                &opts.model.part,
-                &memory,
-                &TensorChoice {
-                    mixer: mixer.unwrap_or(0),
-                    core_share: core_share.unwrap_or(0.5),
-                    shared_on_mixer: shared_on_mixer.unwrap_or(false),
-                },
-                ares_cuda::Route::between(&devices)?,
-            )?,
+            (Spread::Tensor { mixer, core_share, shared_on_mixer, worker_shares }, _) => {
+                Placement::tensor(
+                    &c,
+                    &w,
+                    &opts.model.part,
+                    &memory,
+                    &TensorChoice {
+                        mixer: mixer.unwrap_or(0),
+                        core_share: core_share.unwrap_or(0.5),
+                        shared_on_mixer: shared_on_mixer.unwrap_or(false),
+                        worker_shares: worker_shares.clone().unwrap_or_default(),
+                    },
+                    ares_cuda::Route::between(&devices)?,
+                    &[],
+                )?
+            }
             (_, Some(bounds)) => Placement::at(&c, &w, &opts.model.part, &memory, bounds)?,
             _ => Placement::plan(&c, &w, &opts.model.part, &memory)?,
         };
@@ -1000,51 +1008,57 @@ fn run() -> Result<(), AnyError> {
             tensor.shares[device].iter().map(|share| share.heads.len() as u32).sum()
         };
         let shared = tensor.shares[tensor.mixer].first().is_some_and(|share| share.shared);
+        let devices: Vec<usize> = (0..tensor.shares.len()).collect();
         println!(
-            "  both devices on every layer: device {} holds the streams and the mixers; heads \
-             over all layers {} | {}, shares of the slots {:.3} | {:.3}, the shared expert on \
-             the {}, experts divided by {}",
+            "  every device on every layer: device {} holds the streams and the mixers; heads \
+             over all layers {}, shares of the slots {}, the shared expert on the {}, experts \
+             divided by {}, routes with the mixer {:?}",
             tensor.mixer,
-            heads(0),
-            heads(1),
-            tensor.expert_share[0],
-            tensor.expert_share[1],
-            if shared { "mixer" } else { "worker" },
+            devices.iter().map(|d| heads(*d).to_string()).collect::<Vec<_>>().join(" | "),
+            tensor.expert_share.iter().map(|s| format!("{s:.3}")).collect::<Vec<_>>().join(" | "),
+            if shared { "mixer" } else { "first worker" },
             if tensor.owners.is_some() { "the recorded routing" } else { "the rule" },
+            tensor.routes,
         );
-        if let Some(trial) = &tensor.trial {
-            let times: Vec<String> = trial
-                .times
+    }
+    if let Some(trial) = &session.placement().trial {
+        let role = |c: Option<&TensorChoice>| match c {
+            None => "by layers".to_owned(),
+            Some(c) => format!(
+                "core share {:.3} (workers {:?}) with the shared expert on the {}",
+                c.core_share,
+                c.worker_shares,
+                if c.shared_on_mixer { "mixer" } else { "first worker" }
+            ),
+        };
+        let times: Vec<String> = trial
+            .times
+            .iter()
+            .map(|t| {
+                format!(
+                    "{}: decode {:.2} ms, wide step of {} rows {} (parts opened in {:.2} s, \
+                     all {:.2} s)",
+                    role(t.choice.as_ref()),
+                    t.decode.as_secs_f64() * 1e3,
+                    trial.wide_rows,
+                    t.wide
+                        .map_or("none".to_owned(), |w| format!("{:.1} ms", w.as_secs_f64() * 1e3)),
+                    t.opened.as_secs_f64(),
+                    t.took.as_secs_f64(),
+                )
+            })
+            .collect();
+        println!(
+            "  role trial in {:.2} s: {}; kept {}{}",
+            trial.took.as_secs_f64(),
+            times.join("; "),
+            role(trial.kept.as_ref()),
+            trial
+                .refused
                 .iter()
-                .map(|t| {
-                    format!(
-                        "core share {:.3} with the shared expert on the {}: decode {:.2} ms, \
-                         wide step of {} rows {} (parts opened in {:.2} s, all {:.2} s)",
-                        t.choice.core_share,
-                        if t.choice.shared_on_mixer { "mixer" } else { "worker" },
-                        t.decode.as_secs_f64() * 1e3,
-                        trial.wide_rows,
-                        t.wide.map_or("none".to_owned(), |w| format!(
-                            "{:.1} ms",
-                            w.as_secs_f64() * 1e3
-                        )),
-                        t.opened.as_secs_f64(),
-                        t.took.as_secs_f64(),
-                    )
-                })
-                .collect();
-            println!(
-                "  role trial in {:.2} s: {}; kept core share {:.3}{}",
-                trial.took.as_secs_f64(),
-                times.join("; "),
-                trial.kept.core_share,
-                trial
-                    .refused
-                    .iter()
-                    .map(|(c, why)| format!("; refused core share {:.3}: {why}", c.core_share))
-                    .collect::<String>(),
-            );
-        }
+                .map(|(c, why)| format!("; refused {}: {why}", role(c.as_ref())))
+                .collect::<String>(),
+        );
     }
     for part in session.report() {
         println!(
