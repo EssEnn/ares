@@ -47,6 +47,7 @@ use super::devices::{
     DeviceFacts, Held, backend, describe_links, hold_devices_on, ordinals, tower_of,
 };
 use super::files::{MtpFiles, chat_options, drafter_files, open_projector, read_vocabulary};
+use super::host_heap::{Booking, HeapCap};
 use super::phases::{self, Built, Pipeline, Placed};
 use super::products::{experts_line, mixer_reads_line, products_line};
 use super::ram::{Budget, Rest};
@@ -239,6 +240,8 @@ impl Pipeline for MixtureLoad<'_> {
             )
             .map_err(model_error)?,
         };
+        // On Vulkan the page-locked memory stays under the devices' host heap (#346).
+        let heap = HeapCap::of_held(&held);
         let planning = Planning::<D::Gpu> {
             options,
             site,
@@ -247,6 +250,7 @@ impl Pipeline for MixtureLoad<'_> {
             devices: &devices,
             own_rows,
             model_context: config.n_ctx as u32,
+            heap,
         };
 
         // Context: tokens of state for all sequences together, then the rows of
@@ -301,6 +305,7 @@ impl Pipeline for MixtureLoad<'_> {
                 stop,
                 config,
                 held,
+                heap,
                 name,
                 parallel,
                 context,
@@ -325,6 +330,8 @@ struct MixturePlaced<'a, B> {
     stop: &'a Arc<AtomicBool>,
     config: Config,
     held: Vec<Held>,
+    /// The cap of the devices' host heap on page-locked memory (Vulkan; `None` on CUDA).
+    heap: Option<HeapCap>,
     name: String,
     parallel: u32,
     context: Context,
@@ -354,7 +361,9 @@ impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
         let (options, parallel, context) = (self.options, self.parallel, &self.context);
         let tower_ram = model.projector().map_or(0, |p| p.pinned_bytes());
         let rest = Rest::Experts;
-        let budget = Budget::of(&**model, options, self.site, parallel, (0, tower_ram), rest)?;
+        let heap = self.heap.as_ref();
+        let budget =
+            Budget::of(&**model, options, self.site, parallel, (0, tower_ram), rest, heap)?;
         let beside = budget.required + budget.floor;
         if context.near.is_some() && beside + context.far_most > budget.lockable() {
             tracing::warn!(
@@ -377,6 +386,7 @@ impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
     }
 
     fn started(&mut self, model: &Arc<Qwen4Exp<B>>) {
+        super::devices::log_pipelines(&self.held);
         let (own_rows, max_rows, pass_rows) = self.rows;
         log_steps_taken(model, own_rows, max_rows, pass_rows);
     }
@@ -387,6 +397,10 @@ impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
 
     fn stopped(&self) -> bool {
         self.stop.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn prices(&mut self, runtime: &Runtime, model: &Arc<Qwen4Exp<B>>) -> Result<(), LoadError> {
+        tiers::measure_prices(runtime, model)
     }
 
     fn log(
@@ -430,7 +444,9 @@ impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
             None => log_all_in_vram(context.tokens),
         }
         let gone = model.gone();
-        Ok(Loaded::new(runtime, self.name, self.held, budget.takes(self.site)).waiting_for(gone))
+        let booking = Booking::of(&self.held, budget.lockable());
+        let loaded = Loaded::new(runtime, self.name, self.held, budget.takes(self.site));
+        Ok(loaded.waiting_for(gone).booking(booking))
     }
 }
 
@@ -751,6 +767,8 @@ struct Planning<'a, B: MixtureGpu> {
     devices: &'a [B::Device],
     own_rows: u32,
     model_context: u32,
+    /// The cap of the devices' host heap on page-locked memory (Vulkan; `None` on CUDA).
+    heap: Option<HeapCap>,
 }
 
 impl<B: MixtureGpu> Planning<'_, B> {
@@ -872,7 +890,7 @@ impl<B: MixtureGpu> Planning<'_, B> {
         let mtp = self.asked.mtp.as_ref().map(|(_, file)| file);
         let ram_of = |near| {
             kv_ram(
-                self.options,
+                (self.options, self.heap.as_ref()),
                 &gguf,
                 mtp,
                 &placement,
@@ -1510,15 +1528,16 @@ impl<B: MixtureGpu> Planning<'_, B> {
 
 /// The RAM for the K and V of a model whose K and V lie in RAM, for the context's plan
 /// ([`plan::KvRam::new`], the same for every pipeline): what the engine may lock
-/// ([`super::ram::lockable`]) beside the prompt cache's floor of checkpoints of recurrent state
-/// ([`ares_runtime::FLOOR_PLACES`]), and the tier of experts
+/// ([`super::ram::lockable`], under the devices' host heap `heap` on Vulkan) beside the prompt
+/// cache's floor of checkpoints of recurrent state ([`ares_runtime::FLOOR_PLACES`]), and the tier
+/// of experts
 /// as the store books it ([`tier_want`]: its want and its floor) when device `d` has `slots[d]`
 /// for slots and keys, of which the indexer's keys of `context` tokens and the K and V of the
 /// near pages (`parts`) are taken out; the MTP block of `mtp` counts as the store counts it.
 /// `per_page` is what a page's K and V take in RAM.
 #[allow(clippy::too_many_arguments)]
 fn kv_ram(
-    options: &LoadOptions,
+    (options, heap): (&LoadOptions, Option<&HeapCap>),
     gguf: &Gguf,
     mtp: Option<&Gguf>,
     placement: &Placement,
@@ -1541,7 +1560,7 @@ fn kv_ram(
     let checkpoint =
         placement.devices.iter().map(|d| d.state).sum::<u64>() / u64::from(parallel.max(1));
     Ok(plan::KvRam::new(
-        super::ram::lockable(options.ram),
+        super::ram::lockable(options.ram, heap),
         checkpoint * u64::from(ares_runtime::FLOOR_PLACES),
         (tier.want, tier.floor),
         per_page,
@@ -1657,7 +1676,7 @@ pub(super) fn outlook(
         // `drafter_bytes` alone.
         // The outlook measures nothing: page 0 alone is near, the most slots a load can have.
         let near = (context, 1);
-        kv_ram(options, gguf, None, &placement, (&slots, &parts), near, per_page, parallel)
+        kv_ram((options, None), gguf, None, &placement, (&slots, &parts), near, per_page, parallel)
     });
     let ram = ram.transpose()?;
     let context = plan::ContextPlan::new(options.context, model_context, fit, parallel, ram);

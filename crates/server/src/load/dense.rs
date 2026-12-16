@@ -40,6 +40,7 @@ use super::files::{
     DrafterFiles, MtpFiles, chat_options, drafter_files, mtp_takes_part, open_projector,
     read_vocabulary,
 };
+use super::host_heap::{Booking, HeapCap};
 use super::phases::{self, Built, Pipeline, Placed};
 use super::products::{mixer_reads_line, products_line};
 use super::ram::{Budget, Rest};
@@ -211,6 +212,7 @@ impl<A: DenseArchitecture> Pipeline for DenseLoad<'_, A> {
             smallest: options.context.unwrap_or(SINGLE_DEVICE_MIN_CONTEXT.min(config.n_ctx as u32)),
             kv_in_ram,
             tower_ram: asked.projector.as_ref().map_or(0, Projector::pinned_bytes),
+            heap: HeapCap::of_held(&held),
         };
 
         // Which devices, and how the model is spread over them.
@@ -300,6 +302,7 @@ impl<A: DenseArchitecture> Pipeline for DenseLoad<'_, A> {
                 Bytes(h.room),
             );
         }
+        let heap = plan.heap;
         drop(plan);
         part_options.pool_pages = pages;
         part_options.near_pages = near.pages;
@@ -338,6 +341,7 @@ impl<A: DenseArchitecture> Pipeline for DenseLoad<'_, A> {
                 near,
                 footprint,
                 held,
+                heap,
                 name,
                 _architecture: PhantomData,
             },
@@ -364,6 +368,8 @@ struct DensePlaced<'a, A> {
     /// What each device was estimated to take.
     footprint: Vec<Footprint>,
     held: Vec<Held>,
+    /// The cap of the devices' host heap on page-locked memory (Vulkan; `None` on CUDA).
+    heap: Option<HeapCap>,
     name: String,
     _architecture: PhantomData<A>,
 }
@@ -380,7 +386,9 @@ impl<A: DenseArchitecture> Placed for DensePlaced<'_, A> {
         let tower_ram = model.projector().map_or(0, |p| p.pinned_bytes());
         let table = ares_runtime::Model::pinned_ram(&**model) - tower_ram;
         let rest = Rest::Cache;
-        let budget = Budget::of(&**model, options, self.site, parallel, (table, tower_ram), rest)?;
+        let heap = self.heap.as_ref();
+        let budget =
+            Budget::of(&**model, options, self.site, parallel, (table, tower_ram), rest, heap)?;
         let engine = Engine {
             pages: self.pages,
             parallel,
@@ -390,6 +398,10 @@ impl<A: DenseArchitecture> Placed for DensePlaced<'_, A> {
             prices_later: false,
         };
         Ok((budget, engine))
+    }
+
+    fn started(&mut self, _model: &Arc<Dense<A>>) {
+        super::devices::log_pipelines(&self.held);
     }
 
     fn log(
@@ -409,7 +421,8 @@ impl<A: DenseArchitecture> Placed for DensePlaced<'_, A> {
             ),
             None => log_all_in_vram(context),
         }
-        Ok(Loaded::new(runtime, self.name, self.held, budget.takes(self.site)))
+        let booking = Booking::of(&self.held, budget.lockable());
+        Ok(Loaded::new(runtime, self.name, self.held, budget.takes(self.site)).booking(booking))
     }
 }
 
@@ -639,6 +652,8 @@ struct Planning<'a, A: DenseArchitecture> {
     /// The page-locked RAM of the image tower's weights (`--mmproj-weights ram`), 0 without
     /// one: the plan of K and V in RAM leaves it out, as the runtime does.
     tower_ram: u64,
+    /// The cap of the devices' host heap on page-locked memory (Vulkan; `None` on CUDA).
+    heap: Option<HeapCap>,
 }
 
 fn multiprocessors_of(devices: &[DeviceFacts]) -> Vec<u32> {
@@ -1074,10 +1089,10 @@ impl<A: DenseArchitecture> Planning<'_, A> {
         // The runtime gives K and V what the limit leaves beside what the engine needs to run
         // (`ares_runtime::required_ram`), which holds the model's page-locked RAM: the token
         // embedding table where the host stages its rows, and the image tower's weights in RAM.
-        let (lockable, named) = super::ram::lockable(options.ram);
+        let (lockable, from) = super::ram::lockable(options.ram, self.heap.as_ref());
         let held = self.estimate.pinned_table(placement, self.part) + self.tower_ram;
         let ram = plan::KvRam::new(
-            (lockable.saturating_sub(held), named),
+            (lockable.saturating_sub(held), from),
             checkpoint * u64::from(ares_runtime::FLOOR_PLACES),
             (0, 0),
             far_page,
@@ -1351,6 +1366,7 @@ pub(super) fn outlook<A: DenseArchitecture>(
         smallest: options.context.unwrap_or(SINGLE_DEVICE_MIN_CONTEXT.min(config.n_ctx as u32)),
         kv_in_ram: plan::AttentionKind::of(gguf).kv_in_ram(),
         tower_ram: 0,
+        heap: None,
     };
     let (split, _) = plan.split(&options, devices, devices.len())?;
     let on = match split {
@@ -1710,6 +1726,7 @@ mod tests {
             smallest: 1024,
             kv_in_ram: true,
             tower_ram: 0,
+            heap: None,
         };
         let site = Site { beside: false, ram: None, ram_is_rest: false, shared: None };
         let placement = plan.estimate.place(&Spread::Single, &part).unwrap();
