@@ -33,7 +33,7 @@ use ares_gpu::GpuDevice;
 use ares_model::qwen3vl::Projector;
 use ares_model::qwen4exp::device::{
     DeviceMemory, MixtureGpu, ModelOptions, MtpWindow, OpenError, Options, Placement, PruneSetup,
-    Qwen4Exp, RoleMemory, Spread, TensorChoice, batch_rows, drafter_bytes, memory_of,
+    Qwen4Exp, RoleMemory, Spread, TensorChoice, away_bytes, batch_rows, drafter_bytes, memory_of,
     mtp_page_bytes, near_price, page_parts, page_parts_for, place, place_for, profile_key,
     reads_layer_by_layer, slot_floors, step_rows, step_rows_for, tier_want, window_price,
 };
@@ -58,7 +58,7 @@ use super::{
 };
 use crate::models::Site;
 use crate::plan::{
-    self, Backend, CELLS_PER_PAGE, DEFAULT_PARALLEL, Drafter, LoadOptions, SplitKind,
+    self, Backend, CELLS_PER_PAGE, DEFAULT_PARALLEL, DraftDevice, Drafter, LoadOptions, SplitKind,
 };
 use tiers::{fill_tiers, log_expert_costs, profile_dir};
 use watch::{watch_drafts, watch_reads};
@@ -121,7 +121,7 @@ pub(super) fn load(
     stop: &Arc<AtomicBool>,
     begun: Instant,
 ) -> Result<Loaded, LoadError> {
-    let load = MixtureLoad { gguf, options, site, stop, spread: None };
+    let load = MixtureLoad { gguf, options, site, stop, spread: None, draft: false };
     phases::run(load, options, site, begun)
 }
 
@@ -134,6 +134,9 @@ struct MixtureLoad<'a> {
     /// How the model is spread over the devices held, why, and the device the image tower
     /// runs on: decided as they were held ([`hold_and_spread`]).
     spread: Option<(Spread, &'static str, Option<usize>)>,
+    /// Whether the last of the devices held is the drafter's own (`--draft-device`), which the
+    /// model does not use ([`Pipeline::hold_devices`]).
+    draft: bool,
 }
 
 /// What the plan of a mixture's load read.
@@ -167,25 +170,33 @@ impl Pipeline for MixtureLoad<'_> {
     }
 
     fn hold_devices(&mut self, plan: &MixturePlan) -> Result<Vec<Held>, LoadError> {
-        let OnDevices { held, spread, why_split, tower_at } =
+        let OnDevices { mut held, spread, why_split, tower_at, draft } =
             hold_and_spread(self.options, &plan.asked)?;
         self.spread = Some((spread, why_split, tower_at));
+        // The drafter's own device goes last, so that the skeleton opens it with the model's,
+        // of the same backend (`hold_draft_device`); `place` takes it back off.
+        self.draft = draft.is_some();
+        held.extend(draft);
         Ok(held)
     }
 
     fn place<D: GpuDevice>(
         self,
         plan: MixturePlan,
-        held: Vec<Held>,
-        devices: Vec<D>,
+        mut held: Vec<Held>,
+        mut devices: Vec<D>,
     ) -> Result<Built<impl Placed, D>, LoadError>
     where
         D::Gpu: MixtureGpu + ares_runtime::Backend,
     {
-        let MixtureLoad { gguf, options, site, stop, spread } = self;
+        let MixtureLoad { gguf, options, site, stop, spread, draft } = self;
         let MixturePlan { config, asked } = plan;
         let (spread, why_split, tower_at) =
             spread.expect("the devices are held before they are placed on");
+        // The drafter on a device of its own (`--draft-device`), the last of those held: the
+        // model's are the others.
+        debug_assert_eq!(held.len(), devices.len());
+        let (draft, draft_held) = if draft { (devices.pop(), held.pop()) } else { (None, None) };
         let parallel = asked.parallel;
         if !<D::Gpu as MixtureGpu>::DFLASH && asked.dflash.is_some() {
             return Err(refuse(format!(
@@ -276,7 +287,7 @@ impl Pipeline for MixtureLoad<'_> {
         }
         log_split(&held, &placement, why_split);
         log_context(options, context.tokens, &context.why, pages, longest, parallel);
-        log_drafting(&asked);
+        log_drafting(&asked, draft_held.as_ref());
         for ((plan, h), per_page) in placement.devices.iter().zip(&held).zip(&page_bytes) {
             tracing::info!(
                 "estimate, device {}: dense weights {}, recurrent state {}, K and V {} per 1000 \
@@ -304,7 +315,7 @@ impl Pipeline for MixtureLoad<'_> {
             .with_chat_options(chat)
             .with_stop(stop.clone());
         let (window, drafts) = (asked.window, asked.drafts());
-        let model = Arc::new(asked.attach(model, options, &held, tower_at)?);
+        let model = Arc::new(asked.attach(model, options, &held, tower_at, draft.as_ref())?);
 
         Ok(Built {
             load: MixturePlaced {
@@ -313,6 +324,7 @@ impl Pipeline for MixtureLoad<'_> {
                 stop,
                 config,
                 held,
+                draft: draft_held,
                 heap,
                 name,
                 parallel,
@@ -338,6 +350,8 @@ struct MixturePlaced<'a, B> {
     stop: &'a Arc<AtomicBool>,
     config: Config,
     held: Vec<Held>,
+    /// The device the drafter runs on, which the model does not use (`--draft-device`).
+    draft: Option<Held>,
     /// The cap of the devices' host heap on page-locked memory (Vulkan; `None` on CUDA).
     heap: Option<HeapCap>,
     name: String,
@@ -397,6 +411,15 @@ impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
         super::devices::log_pipelines(&self.held);
         let (own_rows, max_rows, pass_rows) = self.rows;
         log_steps_taken(model, own_rows, max_rows, pass_rows);
+        if let (Some(report), Some(h)) = (model.away_report(), &self.draft) {
+            tracing::info!(
+                "drafter: device {} holds the DFlash drafter, {} of the {} it had room for (its \
+                 weights, keys and values, buffers and a copy of the draft head)",
+                h.name(),
+                Bytes(report.taken),
+                Bytes(report.room)
+            );
+        }
     }
 
     fn warm_up(&mut self, runtime: &Runtime, model: &Arc<Qwen4Exp<B>>) -> Result<(), LoadError> {
@@ -476,6 +499,13 @@ struct Asked {
     prune: Option<PruneSetup>,
     projector: Option<Projector>,
 }
+
+/// Why `--draft-device <DEVICE>` is refused for the MTP block.
+pub(super) const MTP_AWAY: &str = "--draft-device: the MTP block on a device of its own is not \
+                                   built yet; the DFlash drafter goes there (--drafters dflash)";
+
+/// Why `--draft-device` is refused for a load that drafts with no DFlash drafter.
+pub(super) const NO_DFLASH: &str = "--draft-device without a DFlash drafter does nothing";
 
 impl Asked {
     /// Reads and checks what `options` ask of the model of `gguf`, where a
@@ -565,7 +595,22 @@ impl Asked {
             Some(path) => Some(read_vocabulary(path, gguf)?),
             None => None,
         };
-        let drafter_bytes = drafter_bytes(mtp.as_ref().map(|(_, file)| file), dflash.as_deref());
+        // A drafter on a device of its own takes nothing of the head's but the rows of its taps
+        // before they go (`ares_model::pipeline::away`).
+        if let Some(DraftDevice::Own(..)) = options.draft_device
+            && mtp.is_some()
+        {
+            return Err(refuse(MTP_AWAY));
+        }
+        // An official DFlash drafter that is not fetched yet is promised: `super::drafters::check`
+        // refuses the option where no DFlash drafter is wanted at all.
+        if options.draft_device.is_some() && dflash.is_none() && !promised {
+            return Err(refuse(NO_DFLASH));
+        }
+        let drafter_bytes = match options.draft_device {
+            Some(DraftDevice::Own(..)) => dflash.as_deref().map_or(0, away_bytes),
+            _ => drafter_bytes(mtp.as_ref().map(|(_, file)| file), dflash.as_deref()),
+        };
         let parallel = options.parallel.unwrap_or(DEFAULT_PARALLEL);
         if parallel > MAX_ROWS {
             return Err(refuse(format!(
@@ -615,6 +660,7 @@ impl Asked {
         options: &LoadOptions,
         held: &[Held],
         tower_at: Option<usize>,
+        draft: Option<&B::Device>,
     ) -> Result<Qwen4Exp<B>, LoadError> {
         if let Some(dir) = profile_dir(options) {
             model = model.with_usage_profile(&dir, Arc::new(|line| tracing::warn!("{line}")));
@@ -636,6 +682,11 @@ impl Asked {
             model = model
                 .with_dflash(file)
                 .map_err(|e| LoadError::Model(format!("--drafters {}: {e}", path.display())))?;
+        }
+        if let Some(device) = draft {
+            model = model
+                .with_draft_device(device)
+                .map_err(|e| LoadError::Model(format!("--draft-device: {e}")))?;
         }
         if let (Some(projector), Some(t)) = (self.projector, tower_at) {
             tracing::info!(
@@ -659,6 +710,8 @@ struct OnDevices {
     why_split: &'static str,
     /// The device the image tower runs on.
     tower_at: Option<usize>,
+    /// The device the drafter runs on, which the model does not use (`--draft-device`).
+    draft: Option<Held>,
 }
 
 /// Opens the devices and decides how the model is spread over them, and the
@@ -741,7 +794,58 @@ fn hold_and_spread(options: &LoadOptions, asked: &Asked) -> Result<OnDevices, Lo
     if backend == Backend::Cuda {
         describe_links(&held)?;
     }
-    Ok(OnDevices { held, spread, why_split, tower_at })
+    let draft = match options.draft_device {
+        Some(DraftDevice::Own(ordinal, named)) => {
+            Some(hold_draft_device(options, backend, &held, ordinal, named)?)
+        }
+        Some(DraftDevice::Head) | None => None,
+    };
+    Ok(OnDevices { held, spread, why_split, tower_at, draft })
+}
+
+/// The device `--draft-device` names, `ordinal` of the backend `named` says or of the model's,
+/// opened: one of `backend` the model does not use (`held`).
+fn hold_draft_device(
+    options: &LoadOptions,
+    backend: Backend,
+    held: &[Held],
+    ordinal: u32,
+    named: Option<Backend>,
+) -> Result<Held, LoadError> {
+    if named.is_some_and(|named| named != backend) {
+        return Err(refuse(format!(
+            "--draft-device {}: the model runs on {}, and a drafter on a device of another \
+             backend in the same process is not built yet",
+            named.map_or(String::new(), |b| b.device_name(ordinal)),
+            backend_name_of(backend),
+        )));
+    }
+    if let Some(h) = held.iter().find(|h| h.device.ordinal() == ordinal) {
+        return Err(refuse(format!(
+            "--draft-device {}: the model is on that device; the drafter goes to one it does not \
+             use (--devices names the model's)",
+            h.name()
+        )));
+    }
+    let one = LoadOptions {
+        devices: Some(vec![ordinal]),
+        device_backend: named,
+        split: None,
+        ..options.clone()
+    };
+    let (_, mut opened) = hold_devices_on(&one, backend)?;
+    let device =
+        opened.pop().ok_or_else(|| refuse(format!("--draft-device {ordinal}: no such device")))?;
+    tracing::info!("plan: the drafter runs on {}, a device of its own", device.name());
+    Ok(device)
+}
+
+/// The backend's name for a line of the log.
+fn backend_name_of(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Cuda => "CUDA",
+        Backend::Vulkan => "Vulkan",
+    }
 }
 
 /// The context of a load: its tokens, its pages, and where they lie.
@@ -1815,8 +1919,12 @@ fn log_split(held: &[Held], placement: &Placement, why_split: &str) {
 }
 
 /// The plan's line of the formats of K and V and of the drafters.
-fn log_drafting(asked: &Asked) {
+fn log_drafting(asked: &Asked, draft: Option<&Held>) {
     let window = asked.window;
+    let on = match draft {
+        Some(h) => format!("on {}, a device of its own", h.name()),
+        None => "on the device that holds the output head".to_owned(),
+    };
     tracing::info!(
         "plan: K in {}, V in {}, the indexer's pooled keys in {}; {}",
         plan::format_name(asked.kv.0),
@@ -1828,9 +1936,8 @@ fn log_drafting(asked: &Asked) {
                              and earlier text alone is not a drafter"
                     .to_owned(),
             (block, dflash) => format!(
-                "{}{}{} draft{}, on the device that holds the output head: windows of up to \
-                 {window} rows a sequence, {MAX_ROWS} rows a step, as long as they pay; the \
-                 n-gram drafter joins",
+                "{}{}{} draft{}, {on}: windows of up to {window} rows a sequence, {MAX_ROWS} \
+                 rows a step, as long as they pay; the n-gram drafter joins",
                 block
                     .as_ref()
                     .map(|(path, _)| format!("the model's MTP block ({})", path.display()))

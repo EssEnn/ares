@@ -66,6 +66,7 @@ mod pass;
 mod plan;
 
 use crate::mixture::backend::prelude::*;
+use crate::pipeline::away::AwayReport;
 use crate::pipeline::meeting::Meeting;
 use ares_gpu::GpuDevice;
 use ares_gpu::{Cuda, Vulkan};
@@ -73,8 +74,9 @@ pub use near::{NearPrice, WindowPrice, near_price, window_price};
 use parts::Build;
 pub(super) use pass::{PassKey, PassLoan};
 pub use plan::{
-    TierWant, batch_rows, drafter_bytes, memory_of, mtp_page_bytes, page_parts, page_parts_for,
-    place, place_for, reads_layer_by_layer, slot_floors, step_rows, step_rows_for, tier_want,
+    TierWant, away_bytes, batch_rows, drafter_bytes, memory_of, mtp_page_bytes, page_parts,
+    page_parts_for, place, place_for, reads_layer_by_layer, slot_floors, step_rows, step_rows_for,
+    tier_want,
 };
 use plan::{place_in, widest_rows};
 
@@ -144,6 +146,12 @@ pub struct Qwen4Exp<B: MixtureGpu = Cuda> {
     dflash: Option<Arc<crate::dflash::File>>,
     mtp_report: Mutex<Option<MtpReport>>,
     mtp_watch: Arc<Mutex<Watch>>,
+    /// The device the drafter runs on when it is not the head's (`pipeline::away`), and
+    /// what it took there once the parts are open.
+    draft_device: Option<B::Device>,
+    away_report: Mutex<Option<AwayReport>>,
+    /// The ordinals of the model's devices, in the order of its parts.
+    ordinals: Vec<u32>,
     /// The usage profile of the experts, for a model that keeps one.
     usage: Usage<B>,
     /// Set by the model's owner when it does not want the model any more:
@@ -197,6 +205,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
         let devices: Vec<B::Device> =
             devices.iter().map(|d| ares_gpu::device_of(d).clone()).collect();
         let devices = devices.as_slice();
+        let ordinals: Vec<u32> = devices.iter().map(|d| d.ordinal()).collect();
         let choice = |why: &str| Err(OpenError::Choice(why.to_owned()));
         if opts.part.pool_pages == 0 {
             return choice("the pools of K/V and keys need a number of pages");
@@ -283,6 +292,9 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
             dflash: None,
             mtp_report: Mutex::new(None),
             mtp_watch: Arc::default(),
+            draft_device: None,
+            away_report: Mutex::new(None),
+            ordinals,
             usage: Usage::default(),
             stop: Arc::default(),
             log: None,
@@ -502,6 +514,45 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
         drop((head, weights));
         self.mtp = Some(Arc::new(file));
         Ok(self)
+    }
+
+    /// Runs the model's drafter on `device`, which the model does not use: its
+    /// weights, its keys and values and its step buffers lie there, with a copy
+    /// of the draft head, and the device with the head drives it. The rows the
+    /// drafter reads go there and its drafts come back (`pipeline::away`). After
+    /// the drafter is given, before the runtime opens the parts. The DFlash
+    /// drafter goes alone; the MTP block is not built there yet.
+    pub fn with_draft_device<D: GpuDevice<Gpu = B>>(
+        mut self,
+        device: &D,
+    ) -> Result<Self, OpenError> {
+        let device = ares_gpu::device_of(device).clone();
+        let choice = |why: String| Err(OpenError::Choice(why));
+        if self.mtp.is_some() {
+            return choice(
+                "--draft-device: the MTP block on a device of its own is not built yet; the \
+                 DFlash drafter goes there"
+                    .into(),
+            );
+        }
+        if self.dflash.is_none() {
+            return choice("--draft-device without a model drafter does nothing".into());
+        }
+        if let Some(index) = self.ordinals.iter().position(|d| *d == device.ordinal()) {
+            return choice(format!(
+                "--draft-device {}: the model is on that device (part {index}); the drafter \
+                 goes to a device the model does not use",
+                device.ordinal()
+            ));
+        }
+        self.draft_device = Some(device);
+        Ok(self)
+    }
+
+    /// What the drafter took on its own device, once the runtime has opened
+    /// the parts; `None` for a drafter beside the head, or none.
+    pub fn away_report(&self) -> Option<AwayReport> {
+        self.away_report.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The device part that holds the final mixer and the output head.

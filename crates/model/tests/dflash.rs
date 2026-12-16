@@ -503,3 +503,145 @@ fn layer_zero(
     report("ffn_in", &ffn_in, 1e-2);
     let _ = d;
 }
+
+/// The drafts of a pass of the made-up drafter for the sequences `seqs`, each of whose prompts
+/// (`taps` rows of every tap, one row per position from 0) went into its ring: with `together`
+/// every prompt in one step and every window in one pass, else a step and a pass per sequence.
+/// Returns the drafts in the order of the windows and the final hidden rows of each window.
+fn drafts_of(
+    device: &Device,
+    path: &std::path::Path,
+    taps: &[Vec<Vec<f32>>],
+    together: bool,
+) -> (Vec<Vec<u32>>, Vec<Vec<f32>>) {
+    let gguf = Gguf::open(path).unwrap();
+    let c = Config::from_gguf(&gguf).unwrap();
+    let w = Weights::load(&gguf, &c).unwrap();
+    let (d, n_taps, n) = (c.n_embd, c.target_layers.len(), taps.len());
+    let kernels = Kernels::load(device).unwrap();
+    let stream = Stream::new(device, 0).unwrap();
+    let mut ledger = Ledger::new("test", device.mem_info().unwrap().free);
+    let head_rows = common::dflash::VOCAB as u32;
+    let setup = DrafterSetup { max_slots: n as u32, max_rows: 256, window_rows: 4, head_rows };
+    let mut rng = Normal(0x0dd5_eed5);
+    let mask = rng.vec(d, 0.02);
+    let mut drafter = Drafter::open(&c, &w, device, &mut ledger, setup, mask).unwrap();
+    // A head of Q8_0 rows, one per token of the vocabulary.
+    let values = rng.vec(head_rows as usize * d, 4.0 / (d as f32).sqrt());
+    let ty = ares_core::GgmlType::Q8_0;
+    let mut bytes = vec![0u8; ty.bytes_for(values.len() as u64).unwrap() as usize];
+    ares_quant::quantize(ty, &values, &mut bytes).unwrap();
+    let head = DeviceBuffer::new(device, bytes.len() as u64).unwrap();
+    head.write(0, &bytes).unwrap();
+    let range = ares_cuda::WeightRange::Any;
+    let drafts = DeviceBuffer::new(device, (n * c.drafts() * 4) as u64).unwrap();
+    // The newest token of each window, and its row of the embedding table.
+    let newest = |s: usize| 10 + 7 * s as u32;
+    let anchors: Vec<Vec<f32>> = (0..n).map(|_| rng.vec(d, 0.02)).collect();
+    let embed = |token: u32| anchors[((token - 10) / 7) as usize].clone();
+    let groups: Vec<Vec<usize>> =
+        if together { vec![(0..n).collect()] } else { (0..n).map(|s| vec![s]).collect() };
+    let (mut out, mut hidden) = (vec![Vec::new(); n], vec![Vec::new(); n]);
+    for group in groups {
+        // The prompts of the group in one step, row after row of each.
+        let rows: Vec<(u32, u32)> = group
+            .iter()
+            .flat_map(|&s| (0..taps[s].len()).map(move |p| (s as u32, p as u32)))
+            .collect();
+        drafter.begin_step(&stream, &rows).unwrap();
+        let mut held = Vec::new();
+        for t in 0..n_taps {
+            let values: Vec<f32> = group
+                .iter()
+                .flat_map(|&s| taps[s].iter().flat_map(move |row| row[t * d..(t + 1) * d].to_vec()))
+                .collect();
+            let buf = upload(device, &values);
+            let all = rows.len() as u32;
+            drafter.tap(&kernels, &stream, t, buf.ptr(), 1, 0, d as u32, 0, all).unwrap();
+            held.push(buf);
+        }
+        drafter.inject(&kernels, &stream).unwrap();
+        let wanted = c.drafts() as u32;
+        let seqs: Vec<PassSeq> = group
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| PassSeq {
+                slot: s as u32,
+                position: taps[s].len() as u32,
+                newest: newest(s),
+                record_row: u32::MAX,
+                wanted,
+                place: i as u32 * wanted,
+            })
+            .collect();
+        let (h, rows) = drafter.pass_layers(&kernels, &stream, &seqs, &embed).unwrap();
+        drafter.head_product(&kernels, &stream, ty, range, head.ptr(), h, rows).unwrap();
+        stream.synchronize().unwrap();
+        let (scratch, _, h_off, _) = drafter.lattice();
+        let hidden_rows = read_f32(scratch, h_off, rows as usize * d);
+        drafter
+            .pass_select(&kernels, &stream, DevicePtr::NULL, DevicePtr::NULL, drafts.ptr())
+            .unwrap();
+        stream.synchronize().unwrap();
+        drop(held);
+        let mut raw = vec![0u8; group.len() * c.drafts() * 4];
+        drafts.read(0, &mut raw).unwrap();
+        let words: Vec<u32> =
+            raw.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        let per = c.drafts();
+        for (i, &s) in group.iter().enumerate() {
+            out[s] = words[i * per..(i + 1) * per].to_vec();
+            hidden[s] = hidden_rows[i * per * d..(i + 1) * per * d].to_vec();
+        }
+    }
+    (out, hidden)
+}
+
+/// The drafter drafts for several sequences at once (`--parallel`): their prompts go into
+/// their rings in one step and their windows through one pass, whose rows are every window's
+/// one after the other, and each window drafts what it drafts alone. Its hidden rows are those
+/// alone to the bit while the pass has at most `MAX_BATCH` rows, whose products run on the
+/// decode kernels as a window's alone do. A wider pass multiplies on the tile kernels, whose
+/// sums run in another order: a difference below a float's last bit can turn the rounding of
+/// an activation to 8 bits, which moves the next product by a step of the 8 bits (2026-12-16,
+/// four windows of three rows: 1e-6 apart in three windows, 4.3e-3 at the most in the fourth).
+/// There the rows are asked to be within a percent of their size, as the device's rows are of
+/// the reference's (`device_against_reference`). Two and four sequences of different lengths,
+/// the made-up drafter with heads the kernels take.
+#[test]
+fn several_sequences_in_one_pass_draft_what_each_drafts_alone() {
+    if !common::gpu::enabled() {
+        return;
+    }
+    let ordinal = std::env::var("ARES_TEST_DEVICE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let device = Device::open(ordinal, Wait::Block).unwrap();
+    let dir = common::TempDir::new("dflash-several");
+    let path = dir.file("small.gguf", &common::dflash::on_device(false).build());
+    let c = Config::from_gguf(&Gguf::open(&path).unwrap()).unwrap();
+    let mut rng = Normal(0x5e9_5eed);
+    for n in [2usize, 4] {
+        let taps: Vec<Vec<Vec<f32>>> = (0..n)
+            .map(|s| (0..20 + 7 * s).map(|_| rng.vec(c.tap_values(), 1.0)).collect())
+            .collect();
+        let (alone, alone_h) = drafts_of(&device, &path, &taps, false);
+        let (together, together_h) = drafts_of(&device, &path, &taps, true);
+        for s in 0..n {
+            let pairs = || alone_h[s].iter().zip(&together_h[s]);
+            let off = pairs().map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            let err: f32 = pairs().map(|(a, b)| (a - b) * (a - b)).sum();
+            let norm: f32 = alone_h[s].iter().map(|a| a * a).sum();
+            let share = (err / norm).sqrt();
+            println!(
+                "{n} sequences, sequence {s}: drafts {:?} alone, {:?} together; hidden rows \
+                      apart by {off} at the most, {share} of their size",
+                alone[s], together[s]
+            );
+            assert_eq!(alone[s], together[s], "{n} sequences: sequence {s} drafts otherwise");
+            if n * c.drafts() <= ares_gpu::MAX_BATCH as usize {
+                assert_eq!(off, 0.0, "{n} sequences: sequence {s}'s hidden rows differ by {off}");
+            } else {
+                assert!(share < 0.01, "{n} sequences: sequence {s}'s hidden rows are {share} off");
+            }
+        }
+    }
+}

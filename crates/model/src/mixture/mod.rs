@@ -56,6 +56,7 @@ mod session;
 mod usage;
 mod yielding;
 
+pub use crate::pipeline::away::AwayReport;
 pub use backend::MixtureGpu;
 pub use board::Board;
 pub use feed::Fill;
@@ -75,9 +76,10 @@ pub use placement::{
 pub use prune::{PruneMask, PruneSetup, PruneStats};
 pub use roles::{RoleMemory, RoleTime, RoleTrial};
 pub use runtime::{
-    ExpertCosts, NearPrice, OpenError, Qwen4Exp, TierWant, WindowPrice, batch_rows, drafter_bytes,
-    memory_of, mtp_page_bytes, near_price, page_parts, page_parts_for, place, place_for,
-    reads_layer_by_layer, slot_floors, step_rows, step_rows_for, tier_want, window_price,
+    ExpertCosts, NearPrice, OpenError, Qwen4Exp, TierWant, WindowPrice, away_bytes, batch_rows,
+    drafter_bytes, memory_of, mtp_page_bytes, near_price, page_parts, page_parts_for, place,
+    place_for, reads_layer_by_layer, slot_floors, step_rows, step_rows_for, tier_want,
+    window_price,
 };
 pub use session::{
     IndexerOut, LayerOut, Probe, Rows, Session, SessionOptions, StepTime, StoreRef, Wanted,

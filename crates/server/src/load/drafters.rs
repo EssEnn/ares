@@ -46,7 +46,7 @@ use super::acceptance::Measured;
 use super::{LoadError, Loaded, VRAM_HEADROOM, acceptance, refuse};
 use crate::models::{Drafting, LeftOut};
 use crate::names;
-use crate::plan::{Backend, Drafter, LoadOptions, SplitKind};
+use crate::plan::{Backend, DraftDevice, Drafter, LoadOptions, SplitKind};
 
 /// The directory of the drafters in the models directory, and in it the one of their downloads.
 const DRAFTERS: &str = "drafters";
@@ -366,6 +366,18 @@ pub(super) fn check(gguf: &Gguf, options: &LoadOptions) -> Result<(), LoadError>
     }
     let there = found.iter().filter_map(Wanted::as_it_is).chain(others).collect();
     let promised = found.iter().any(|wanted| official(&wanted));
+    // The load's check below reads only the drafters that are there, and lets a promised one
+    // stand for the one it fetches: what `--draft-device` asks of an official drafter is said
+    // here, as the load would say it once the drafter is there.
+    if mixture(gguf) && promised && options.draft_device.is_some() {
+        let promised_mtp = found.iter().filter(official).any(|wanted| wanted.kind == Kind::Mtp);
+        if matches!(options.draft_device, Some(DraftDevice::Own(..))) && promised_mtp {
+            return Err(refuse(super::qwen4exp::MTP_AWAY));
+        }
+        if !found.iter().any(|wanted| wanted.kind == Kind::Dflash) {
+            return Err(refuse(super::qwen4exp::NO_DFLASH));
+        }
+    }
     super::outlook::check(gguf, &with(options, there), promised)
 }
 
@@ -963,6 +975,9 @@ struct Plan {
     /// The MTP block of a mixture that drafts by default, whose speed is to be measured against
     /// the model without it: its files and the setup ([`setup`]).
     weigh: Option<(Files, String)>,
+    /// The DFlash drafter of a mixture whose load leaves a device unused, whose device is to be
+    /// measured ([`away::weigh`]): its files, the setup and the device.
+    weigh_device: Option<(Files, String, u32)>,
     /// The drafters whose verdict held for this setup is tried again ([`state`]), and whether each
     /// is settled (loaded as it is, with no choice): its verdict goes once it loads.
     retried: Vec<(Files, bool)>,
@@ -1032,6 +1047,7 @@ fn plan(options: &LoadOptions, mode: Mode, stop: &AtomicBool) -> Result<Option<P
             settled: others,
             open: Vec::new(),
             weigh: None,
+            weigh_device: None,
             retried: Vec::new(),
             left_out: Vec::new(),
             as_is: true,
@@ -1047,6 +1063,7 @@ fn plan(options: &LoadOptions, mode: Mode, stop: &AtomicBool) -> Result<Option<P
         settled: others,
         open: Vec::new(),
         weigh: None,
+        weigh_device: None,
         retried: Vec::new(),
         left_out: Vec::new(),
         as_is: false,
@@ -1057,6 +1074,7 @@ fn plan(options: &LoadOptions, mode: Mode, stop: &AtomicBool) -> Result<Option<P
         plan.left_out.push(LeftOut { name: "mtp".to_owned(), why: why.to_owned(), named: false });
     }
     let mut left_out = older.is_some();
+    let mut dflash_left_out = false;
     let mixture = mixture(&gguf);
     for wanted in found {
         // The block of a mixture by default: kept or measured for this setup.
@@ -1084,6 +1102,15 @@ fn plan(options: &LoadOptions, mode: Mode, stop: &AtomicBool) -> Result<Option<P
                 None => {}
             }
         }
+        // The DFlash drafter of a mixture where the load leaves a device unused: its device as
+        // kept for this setup, or measured.
+        if mixture
+            && wanted.kind == Kind::Dflash
+            && options.draft_device.is_none()
+            && let Some(ordinal) = away::free_device(options)
+        {
+            device_of_dflash(options, &gguf, &wanted, ordinal, mode, &mut plan);
+        }
         if let Some(said) = older_block(options, &gguf, &wanted) {
             tracing::warn!("{said}");
         }
@@ -1109,11 +1136,17 @@ fn plan(options: &LoadOptions, mode: Mode, stop: &AtomicBool) -> Result<Option<P
                 }
                 plan.left_out.push(LeftOut { name: kind.to_owned(), why, named });
                 left_out = true;
+                dflash_left_out |= wanted.kind == Kind::Dflash;
             }
         }
     }
     if mode == Mode::Decide && stop.load(Ordering::Acquire) {
         return Err(refuse("stopped before the model was loaded"));
+    }
+    // The DFlash drafter's device is no mistake of the operator's where the load leaves the
+    // drafter out (a verdict kept for this setup, a fetch that failed).
+    if dflash_left_out && plan.options.draft_device.take().is_some() {
+        tracing::warn!("--draft-device is left out of this load, which has no DFlash drafter");
     }
     if left_out && plan.settled.is_empty() && plan.open.is_empty() {
         // Options of drafting are no mistake of the operator's when there is nothing to draft with.
@@ -1129,6 +1162,37 @@ fn plan(options: &LoadOptions, mode: Mode, stop: &AtomicBool) -> Result<Option<P
     Ok(Some(plan))
 }
 
+/// The device of the DFlash drafter `wanted` of a mixture whose load with `options` leaves CUDA
+/// device `ordinal` unused: the verdict kept for this setup goes into the plan's options, or
+/// the plan measures it ([`away::weigh`]).
+fn device_of_dflash(
+    options: &LoadOptions,
+    gguf: &Gguf,
+    wanted: &Wanted,
+    ordinal: u32,
+    mode: Mode,
+    plan: &mut Plan,
+) {
+    let setup = setup(options);
+    let Ok(files) = names::dir(options).and_then(|dir| Files::of(&dir, gguf, wanted, options))
+    else {
+        return;
+    };
+    match away::kept(&files, &setup) {
+        Some(Some(device)) if device == ordinal => {
+            tracing::info!(
+                "drafter dflash: it runs on CUDA{device}, a device the model does not use, as the \
+                 first load with these devices and options measured ({})",
+                files.by_setup(&setup, "device").display()
+            );
+            plan.options.draft_device = Some(DraftDevice::Own(device, None));
+        }
+        Some(None) => {}
+        _ if mode == Mode::Decide => plan.weigh_device = Some((files, setup, ordinal)),
+        _ => {}
+    }
+}
+
 /// Loads a model with each of its drafters as chosen before, or chosen now; `one` loads it as its
 /// options say, and `rooms` reads what its devices hold ([`super::vram::rooms`]), against which a
 /// failed load is blamed ([`Blame`]). The model says what it drafts with and what was left out
@@ -1141,8 +1205,17 @@ pub(super) fn load(
     one: &mut dyn FnMut(&LoadOptions) -> Result<Loaded, LoadError>,
 ) -> Result<Loaded, LoadError> {
     let named = options.drafters.as_ref().is_some_and(|list| !list.is_empty());
-    let Some(Plan { options, mut settled, open, weigh, retried, mut left_out, as_is }) =
-        plan(options, mode, stop)?
+    let asked = options;
+    let Some(Plan {
+        options,
+        mut settled,
+        open,
+        weigh,
+        weigh_device,
+        retried,
+        mut left_out,
+        as_is,
+    }) = plan(options, mode, stop)?
     else {
         return one(options);
     };
@@ -1158,11 +1231,31 @@ pub(super) fn load(
                 weigh_block(loaded, &options, &settled, &files, &setup, stop, one)
             }
             _ => Ok((loaded, None)),
+        })
+        .and_then(|(loaded, out)| match weigh_device {
+            Some((files, setup, ordinal))
+                if out.is_none() && settled.iter().any(|d| name_of(d) == Kind::Dflash.name()) =>
+            {
+                let with = with(&options, settled.clone());
+                away::weigh(loaded, &with, ordinal, &files, &setup, stop, one).map(|l| (l, out))
+            }
+            _ => Ok((loaded, out)),
         });
     let (loaded, active) = match loaded {
         // Another model of this server makes room, and a stop loads nothing.
         Err(LoadError::NoRoom(why)) => return Err(LoadError::NoRoom(why)),
         Err(error) if drafts && !stop.load(Ordering::Acquire) => {
+            // A drafter on a device of its own is loaded beside the head before the model goes
+            // without it: that device may have lost room to another program since its verdict,
+            // and what failed there says nothing of the drafter beside the head.
+            if let Some(DraftDevice::Own(device, _)) = options.draft_device {
+                tracing::warn!(
+                    "drafter dflash: the load with it on CUDA{device}, a device of its own, \
+                     failed, so it is loaded beside the model's head: {error}"
+                );
+                let beside = LoadOptions { draft_device: Some(DraftDevice::Head), ..asked.clone() };
+                return load(&beside, mode, stop, rooms, one);
+            }
             // A drafter is never the reason a model is not served.
             tracing::warn!(
                 "the model is loaded without its drafters, since the load with them failed: {error}"
@@ -1254,6 +1347,7 @@ fn plain(options: &LoadOptions) -> LoadOptions {
         drafters: Some(Vec::new()),
         window: None,
         draft_vocabulary: None,
+        draft_device: None,
         ..options.clone()
     }
 }
@@ -1697,5 +1791,6 @@ impl Trial for Real<'_> {
     }
 }
 
+mod away;
 #[cfg(test)]
 mod tests;
