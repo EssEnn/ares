@@ -510,14 +510,18 @@ pub const OPTIONS: &[Opt] = &[
          [default: single on one device. For the 27B single if one device holds the model \
          with the context named (8192 tokens without --context), else tensor; for \
          Qwen3.8-Flash-Next tensor on two devices that can write each other's memory, else \
-         layer]",
+         layer, whose bounds a mixture times at load unless --shares names them]",
     )
     .choices(&["single", "tensor", "layer"]),
     Opt::model(
         "--shares",
         "<LIST>",
-        "Each device's share of the weights under a split: 0.625,0.375 [default: by the copy \
-         rate measured at load, as far as their memory allows]",
+        "Each device's share of the weights under a split: 0.625,0.375. For a mixture of \
+         experts (Qwen3.8-Flash-Next, Qwen4-35B-A3B) only with --split layer, where it names \
+         each device's share of the layers [default: by the copy rate measured at load, as far \
+         as their memory allows; for a mixture's layers the fastest of a few splits timed at \
+         load (10 to 15 s at the first load, then remembered for the same model, cards and \
+         binary), or where none fits the split that follows the devices' memory]",
     ),
     Opt::model(
         "--context",
