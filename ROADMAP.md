@@ -61,7 +61,7 @@ DFlash and the prompt cache on mixtures, and the kernels, run side by side: they
 
 - **Draft trees, in this order:**
   1. #14 few-row kernels: a step of 8 to 16 rows should cost little more than one. Trees and chains gain only when that holds, on dense and mixture models alike.
-  2. #21 draft trees as a shared block: one verification for every drafter (DFlash, MTP, n-gram) and both pipelines, the tree filled from the DFlash lattice with MTP links mixed in, and on mixtures the tree's experts read ahead. In review: #437 (tree offers ranked by path chance in `ares-sched`, and the DFlash lattice tree fill with MTP links mixed into the spine in `ares-model`; tree verification in the shared blocks, the device tree fill and reading a tree's experts ahead remain).
+  2. #21 draft trees as a shared block: one verification for every drafter (DFlash, MTP, n-gram) and both pipelines, the tree filled from the DFlash lattice with MTP links mixed in, and on mixtures the tree's experts read ahead. In review: #437 (tree offers ranked by path chance in `ares-sched`, the DFlash lattice tree fill with MTP links mixed into the spine in `ares-model`, and the device DFlash tree fill; tree verification in the shared blocks and reading a tree's experts ahead remain).
   3. DFlash on mixtures: #247 a drafter that pays, with the taps of a model with hyper-connections, #22 on a split by layers and its rows made on the device.
   4. #205 every drafter at once where VRAM allows (MTP, DFlash and n-gram together), and each drafter's quantization chosen against its size.
 - **The prompt cache:**
