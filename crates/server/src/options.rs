@@ -627,9 +627,10 @@ pub const OPTIONS: &[Opt] = &[
          load, the one that is kept is chosen by the acceptance measured, and kept in \
          --models-dir. The n-gram drafter takes part with them and never alone; with none the \
          server does not speculate. The length of a draft and whose it is are chosen for every \
-         step from the price of a step and the acceptance measured [default: for a model by \
-         name mtp, but none for qwen4-35b-a3b; for a file of the 27B mtp if it has an MTP \
-         block; for a file of Qwen3.8-Flash-Next or Qwen4-35B-A3B none]",
+         step from the price of a step and the acceptance measured [default: mtp where the \
+         table's model drafts with it, or a file the table does not know carries an MTP block; \
+         a mixture's block is weighed at the first load and left out where it does not pay; a \
+         file whose block is older drafts with none; dflash is never a default]",
     )
     .heading("Drafts and steps."),
     Opt::model(
