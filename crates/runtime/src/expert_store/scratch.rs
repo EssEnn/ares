@@ -24,7 +24,9 @@
 //! the borrower enqueued still uses it ([`ExpertStore::return_scratch`]): the
 //! slots go back to the layers that hold their numbers, empty, and fill again
 //! the way empty slots do (the promotions of hot experts from RAM at the end
-//! of every step, the fill while idle, what a step uploads).
+//! of every step, the fill while idle, what a step uploads); the first fill
+//! after a loan goes back puts a drafter's layer before the model's, and the
+//! first step after a pass waits for that layer (#423).
 
 use std::collections::{HashMap, HashSet};
 
@@ -140,6 +142,17 @@ impl<D: SlotDevice> ExpertStore<D> {
                     self.layers[l].drafter && self.lends_layer(l) && self.vram.pool_of[l] == *pool
                 })
             })
+        })
+    }
+
+    /// Whether promotions of a drafter's layer are on their way into its slots or have
+    /// landed and not been entered in its table yet. A loan that goes back fills them first
+    /// ([`ExpertStore::return_scratch`]), and the first step after a pass waits for that
+    /// layer while the model's layers fill behind it (#423).
+    pub fn drafter_filling(&self) -> bool {
+        self.hybrid.as_ref().is_some_and(|hybrid| {
+            (0..self.layers.len())
+                .any(|layer| self.layers[layer].drafter && hybrid.promoting_layer(layer))
         })
     }
 
@@ -436,9 +449,9 @@ impl<D: SlotDevice> ExpertStore<D> {
             }
         }
         // The slots are empty: they fill with the hottest experts of RAM now, not at the end
-        // of the next step (every free slot at once, `promote_hot`), so that the tokens after
-        // a long prompt find what the prompt's loan took from them as soon as the link has
-        // brought it.
+        // of the next step (every free slot at once, `promote_hot`, a drafter's layer first),
+        // so that the tokens after a long prompt find what the prompt's loan took from them
+        // as soon as the link has brought it (#423).
         if self.hybrid.is_some() {
             self.promote_hot()?;
         }

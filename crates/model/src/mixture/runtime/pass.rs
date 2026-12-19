@@ -227,6 +227,14 @@ impl<B: MixtureGpu> Flow<B> {
                 feed.store.return_scratch(device).map_err(|e| invalid(e.to_string()))?;
             }
             *current = None;
+            // The returned slots fill from RAM with a drafter's layer first (#423): the first
+            // step after a pass waits for that layer before its drafts read the slot table,
+            // while the model's layers fill behind it (#415).
+            if pass.is_none() {
+                drop(current);
+                self.wait_for_drafter(&mut *feed)?;
+                return Ok(fault);
+            }
         }
         let Some(key) = pass else { return Ok(fault) };
         self.pass_sent.store(0, Ordering::Release);
@@ -248,6 +256,22 @@ impl<B: MixtureGpu> Flow<B> {
         let generation = self.pass_count.fetch_add(1, Ordering::AcqRel) + 1;
         *current = Some(PassLoan { key: key.clone(), generation, held, at, done: false });
         Ok(fault)
+    }
+
+    /// Serves the store until the promotions of a drafter's layer have landed and their
+    /// entries are written: the first step after a pass waits for that one layer, whose slots
+    /// the loan gave back first, while the model's layers fill behind it (#423).
+    fn wait_for_drafter(&self, feed: &mut Feed<B>) -> Result<(), ModelError> {
+        if !feed.store.drafter_filling() {
+            return Ok(());
+        }
+        let started = Instant::now();
+        while feed.store.drafter_filling() {
+            self.check(started, "the drafter's slots filled from RAM")?;
+            feed.store.poll().map_err(|e| invalid(e.to_string()))?;
+            std::hint::spin_loop();
+        }
+        Ok(())
     }
 
     /// Lays the rows of the pass `key` out in `pieces` (per device, the bytes of each piece
