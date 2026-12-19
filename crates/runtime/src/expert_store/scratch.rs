@@ -436,25 +436,50 @@ impl<D: SlotDevice> ExpertStore<D> {
 
     /// Gives the loan of `device` back: its slots go back to the layers that
     /// hold their numbers, empty. Between steps, once nothing the borrower
-    /// enqueued uses the memory any more.
+    /// enqueued uses the memory any more. Promotions fill every returned slot
+    /// from RAM at once, a drafter's layer first (#423).
     pub fn return_scratch(&mut self, device: usize) -> Result<(), StoreError> {
+        if self.reopen_scratch(device)? && self.hybrid.is_some() {
+            self.promote_hot()?;
+        }
+        Ok(())
+    }
+
+    /// Gives the loan of `device` back and queues the promotions of a drafter's layers
+    /// alone; [`ExpertStore::promote_after_drafter`] queues the model's once that layer's
+    /// bytes and table entries have reached the device (#423). Returns whether the device
+    /// held a loan to give back.
+    pub fn return_scratch_drafter(&mut self, device: usize) -> Result<bool, StoreError> {
+        let returned = self.reopen_scratch(device)?;
+        if returned && self.hybrid.is_some() {
+            self.promote_drafter_hot()?;
+        }
+        Ok(returned)
+    }
+
+    /// Queues the promotions of the model's layers into the slots a loan gave back, after
+    /// a drafter's layer was filled and its entries reached the device (#423).
+    pub fn promote_after_drafter(&mut self) -> Result<(), StoreError> {
+        if self.hybrid.is_some() {
+            self.promote_hot()?;
+        }
+        Ok(())
+    }
+
+    /// Reopens the slots of the loan of `device`, empty; returns whether it held one.
+    fn reopen_scratch(&mut self, device: usize) -> Result<bool, StoreError> {
         if self.in_step {
             return Err(StoreError::Plan("VRAM is given back between steps only".into()));
         }
-        let Some(lent) = self.scratch.get_mut(device).and_then(Option::take) else { return Ok(()) };
+        let Some(lent) = self.scratch.get_mut(device).and_then(Option::take) else {
+            return Ok(false);
+        };
         for (loan, tier_pool) in lent.loans {
             let back: HashSet<u32> = (loan.first..loan.first + loan.slots).collect();
             for layer in self.vram.reopen(tier_pool, &back) {
                 self.worth_stale[layer] = true;
             }
         }
-        // The slots are empty: they fill with the hottest experts of RAM now, not at the end
-        // of the next step (every free slot at once, `promote_hot`, a drafter's layer first),
-        // so that the tokens after a long prompt find what the prompt's loan took from them
-        // as soon as the link has brought it (#423).
-        if self.hybrid.is_some() {
-            self.promote_hot()?;
-        }
-        Ok(())
+        Ok(true)
     }
 }

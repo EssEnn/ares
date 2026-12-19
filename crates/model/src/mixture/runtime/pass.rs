@@ -25,6 +25,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use ares_gpu::{Segment, StepRecord};
+use ares_runtime::expert_store::SlotDevice;
 use ares_runtime::{Logits, ModelError, SequenceFault, StepContext};
 
 use super::super::feed::Feed;
@@ -223,17 +224,27 @@ impl<B: MixtureGpu> Flow<B> {
             return Ok(fault);
         }
         if current.as_ref().is_some_and(|loan| loan.done || pass.is_some()) {
+            let mut returned = false;
             for device in 0..self.pass_sizes.len() {
-                feed.store.return_scratch(device).map_err(|e| invalid(e.to_string()))?;
+                returned |= feed
+                    .store
+                    .return_scratch_drafter(device)
+                    .map_err(|e| invalid(e.to_string()))?;
             }
             *current = None;
             // The returned slots fill from RAM with a drafter's layer first (#423): the first
-            // step after a pass waits for that layer before its drafts read the slot table,
-            // while the model's layers fill behind it (#415).
+            // step after a pass waits for that layer's bytes and table entries before its
+            // drafts read the slot table, while the model's layers fill behind it (#415).
             if pass.is_none() {
                 drop(current);
-                self.wait_for_drafter(&mut *feed)?;
+                if returned {
+                    self.wait_for_drafter(&mut *feed)?;
+                    feed.store.promote_after_drafter().map_err(|e| invalid(e.to_string()))?;
+                }
                 return Ok(fault);
+            }
+            if returned {
+                feed.store.promote_after_drafter().map_err(|e| invalid(e.to_string()))?;
             }
         }
         let Some(key) = pass else { return Ok(fault) };
@@ -258,9 +269,10 @@ impl<B: MixtureGpu> Flow<B> {
         Ok(fault)
     }
 
-    /// Serves the store until the promotions of a drafter's layer have landed and their
-    /// entries are written: the first step after a pass waits for that one layer, whose slots
-    /// the loan gave back first, while the model's layers fill behind it (#423).
+    /// Serves the store until the promotions of a drafter's layer have landed, their entries
+    /// are written and the device has run the copies of those entries: the first step after a
+    /// pass waits for that one layer, whose slots the loan gave back first, while the model's
+    /// layers fill behind it (#423).
     fn wait_for_drafter(&self, feed: &mut Feed<B>) -> Result<(), ModelError> {
         if !feed.store.drafter_filling() {
             return Ok(());
@@ -271,7 +283,31 @@ impl<B: MixtureGpu> Flow<B> {
             feed.store.poll().map_err(|e| invalid(e.to_string()))?;
             std::hint::spin_loop();
         }
-        Ok(())
+        // The entries were queued on the upload streams behind the drafter's uploads, with no
+        // model upload queued yet: wait until the device has run them, before the step's links
+        // read the slot table.
+        let mut marks = Vec::with_capacity(self.lent.len());
+        for device in 0..self.lent.len() {
+            let mark =
+                feed.store.device_mut(device).mark(false).map_err(|e| invalid(e.to_string()))?;
+            marks.push((device, mark));
+        }
+        loop {
+            let mut done = true;
+            for &(device, mark) in &marks {
+                done &= feed
+                    .store
+                    .device_mut(device)
+                    .passed(mark)
+                    .map_err(|e| invalid(e.to_string()))?;
+            }
+            if done {
+                return Ok(());
+            }
+            self.check(started, "the drafter's table entries reached the device")?;
+            feed.store.poll().map_err(|e| invalid(e.to_string()))?;
+            std::hint::spin_loop();
+        }
     }
 
     /// Lays the rows of the pass `key` out in `pieces` (per device, the bytes of each piece

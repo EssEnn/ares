@@ -1243,6 +1243,22 @@ mod hybrid {
             store.is_settled() && store.device(0).waiting() == 0 && store.in_vram(1, 15)
         });
         assert!(!rig.store.drafter_filling());
+
+        // A second loan goes back through the split return: only the drafter's slots are
+        // queued until they have landed, and the model's promotions follow after.
+        let again = lend_one(&mut rig.store, 8 * slot_bytes).unwrap().expect("a loan");
+        assert_eq!(again.slots, 8);
+        rig.until("the loan", |store| store.is_settled() && store.device(0).waiting() == 0);
+        assert!(rig.store.scratch_ready(0).unwrap());
+        assert!(rig.store.return_scratch_drafter(0).unwrap());
+        assert!(rig.store.drafter_filling());
+        assert_eq!(rig.store.device_mut(0).run(18), 18);
+        rig.store.poll().unwrap();
+        assert!(!rig.store.drafter_filling());
+        assert!((0..6).all(|e| rig.store.in_vram(0, e)));
+        rig.store.promote_after_drafter().unwrap();
+        rig.until("the promotions", |store| store.is_settled() && store.device(0).waiting() == 0);
+        assert!(!rig.store.drafter_filling());
     }
 
     /// An expert of the running step gets a table entry or a claim, never
