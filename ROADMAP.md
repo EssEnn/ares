@@ -31,8 +31,7 @@ Running beside the DFlash round. Each gets a review, a fix round, GPU tests on r
 - #410 a large `--ubatch-size` lending its scratch (#409);
 - #430 a returned loan filling the drafter's slots first (#423), to be evaluated;
 - #443 LoRA adapters (#45);
-- #442 the study of llama.cpp's Vulkan backend;
-- #447 the build's architectures in `--help-json` (#446).
+- #442 the study of llama.cpp's Vulkan backend.
 
 ## 3. Agent runs: decode at depth and warm prefills
 
