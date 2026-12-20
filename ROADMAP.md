@@ -22,9 +22,9 @@ Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. Thi
 - **Draft trees** (#21, in review: #437): one verification for every drafter, as a measured option.
 - **DFlash on mixtures:** #247 a drafter that pays with experts in RAM, #22 on a split by layers with its rows made on the device, #57 its fixed paths measured, #205 every drafter at once where VRAM allows.
 
-## 2. Open pull requests: review, fixes and tests before merge
+## 2. Open pull requests: review, fixes and tests before merge (now)
 
-Beside the DFlash round. Each gets a review, a fix round, GPU tests on real models and, for speed, an A B A B that shows it is worth its code:
+Running beside the DFlash round. Each gets a review, a fix round, GPU tests on real models and, for speed, an A B A B that shows it is worth its code:
 - #436 f16 pooled keys by default (the owner's decision);
 - #434 synthetic models (#429);
 - #427 a layer split's pass handed over group by group (#412);
@@ -35,6 +35,8 @@ Beside the DFlash round. Each gets a review, a fix round, GPU tests on real mode
 - #447 the build's architectures in `--help-json` (#446).
 
 ## 3. Agent runs: decode at depth and warm prefills
+
+Next, after steps 1 and 2. A first attempt began on 2026-12-16 and stopped before it had results. It starts again from these issues.
 
 **What counts most for speed: agent runs.** A conversation grows turn by turn, so speed work is ranked by decode at long context (64K to 512K), then the short prefill of each new turn on top of the prompt cache. A fixed 50-turn agent session (`tools/agent-replay.py`) is the yardstick beside the depth runs. Cold prefills of very long prompts come last.
 - #363 the load's plan not stable from start to start;
@@ -87,14 +89,14 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 ## 8. Vulkan: speed and what is left
 
 The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
-- **From the study of llama.cpp's Vulkan backend** (in review: #442; #438-#441 are in step 1): a dedicated transfer queue, #440 cooperative matrices gated by driver and architecture, #441 `VK_EXT_device_fault` on a lost device.
+- **From the study of llama.cpp's Vulkan backend** (in review: #442; #438-#441 are in step 1): the subgroup width chosen per kernel (#256) and the decode path per device and type (#57), both measured on the AMD and Intel testers' cards.
 - **The host gate on unified memory**, so integrated GPUs need not split a step at the experts.
 - **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#42).
 - **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), prompt steps bounded by their measured price on a driver with a timeout (#42), #207 one memory pool and a sampler without FP64.
 - **The fused read of the stream mixers** on Vulkan, which is correct but still slower than the separate chain (#42).
 - **First starts:** #367 the kernels' pipelines made in parallel.
 - **Waiting for a check on an AMD card:** #345 the first start's lines and bound (built).
-- **The rest:** several cards, the image tower and `--vram` on Vulkan; tuning on AMD and Intel, the warm-up's prices on a cold driver cache (#42).
+- **The rest:** several cards and `--vram` on Vulkan; tuning on AMD and Intel, the warm-up's prices on a cold driver cache (#42).
 
 ## 9. Server and features
 
