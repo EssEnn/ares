@@ -15,7 +15,7 @@ In review: Muse Glimmer 1.5 30B (`muse-glimmer`, dense with sliding-window atten
 Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. This round makes DFlash fast and available everywhere:
 - **Muse Glimmer 1.5 30B:** the text model (#431, in review), then its vision tower and video (#428).
 - **DFlash on Vulkan** (#448): the drafter's kernels as shaders, for the dense pipeline and the mixtures.
-- **Faster DFlash** (#449): the drafter's kernels and the verification step measured and made cheaper; #14 few-row kernels, so a step of 8 to 16 rows costs little more than one.
+- **Faster DFlash:** #14 few-row kernels, so a verification step of 8 to 16 rows costs little more than one, and the drafter's own kernels made cheaper, from a profile of a step with DFlash.
 - **Draft trees** (#21, in review: #437): one verification for every drafter, as a measured option.
 - **DFlash on mixtures:** #247 a drafter that pays with experts in RAM, #22 on a split by layers with its rows made on the device, #57 its fixed paths measured, #205 every drafter at once where VRAM allows.
 
