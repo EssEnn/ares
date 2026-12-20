@@ -29,8 +29,7 @@ Running beside the DFlash round. Each gets a review, a fix round, GPU tests on r
 - #434 synthetic models (#429);
 - #427 a layer split's pass handed over group by group (#412);
 - #410 a large `--ubatch-size` lending its scratch (#409);
-- #443 LoRA adapters (#45);
-- #442 the study of llama.cpp's Vulkan backend.
+- #443 LoRA adapters (#45).
 
 ## 3. Agent runs: decode at depth and warm prefills
 
@@ -78,7 +77,7 @@ After SSD streaming. A dense model's speed comes down to its kernels; a mixture'
 ## 6. Vulkan: speed and what is left
 
 The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
-- **From the study of llama.cpp's Vulkan backend** (in review: #442; #438-#441 are in step 1): the subgroup width chosen per kernel (#256) and the decode path per device and type (#57), both measured on the AMD and Intel testers' cards.
+- **From the study of llama.cpp's Vulkan backend** (docs/dev/studies/llama-cpp-vulkan.md; #438-#441 are in step 1): the subgroup width chosen per kernel (#256) and the decode path per device and type (#57), both measured on the AMD and Intel testers' cards.
 - **The host gate on unified memory**, so integrated GPUs need not split a step at the experts.
 - **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#42).
 - **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), prompt steps bounded by their measured price on a driver with a timeout (#42), #207 one memory pool and a sampler without FP64.
