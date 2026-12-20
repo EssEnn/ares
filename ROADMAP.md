@@ -42,6 +42,7 @@ Next, after steps 1 and 2. A first attempt began on 2026-12-16 and stopped befor
 - #363 the load's plan not stable from start to start;
 - #245 VRAM pages and copies of far blocks shared out among parallel requests: running sequences before idle conversations, each with a share by measured need and a minimum for its newest cells, prompt passes apart (#425);
 - #161 an agent turn resumed at its prompt's end;
+- #29 unload and stop that do not wait for the drive;
 - #354 the MTP block's step and the rest as graphs, and #341 step N+1 queued while step N runs;
 - #424 a long prompt's heat evicting the experts the decode after it uses, #425 far-block copies cold for a prompt's newest cells, #415 lent slots refilled all at once;
 - #304 the next layer enqueued while the current layer computes;
@@ -76,12 +77,7 @@ After SSD streaming. A dense model's speed comes down to its kernels; a mixture'
 - **Prompts on more GPU classes:** #435 the chunked delta rule and measured prompt occupancy on Turing and Blackwell, #444 NVFP4 and MXFP4 prompts on FP4 and FP8 tensor cores.
 - **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
 
-## 6. The prompt cache
-
-- #29 a stop that does not wait for the drive;
-- #43 reuse K and V after an edit.
-
-## 7. Vulkan: speed and what is left
+## 6. Vulkan: speed and what is left
 
 The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
 - **From the study of llama.cpp's Vulkan backend** (in review: #442; #438-#441 are in step 1): the subgroup width chosen per kernel (#256) and the decode path per device and type (#57), both measured on the AMD and Intel testers' cards.
@@ -93,7 +89,7 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 - **Waiting for a check on an AMD card:** #345 the first start's lines and bound (built).
 - **The rest:** several cards and `--vram` on Vulkan; tuning on AMD and Intel, the warm-up's prices on a cold driver cache (#42).
 
-## 8. Server and features
+## 7. Server and features
 
 - **Bounds and robustness:** #378 a panic in the PDF reader aborting a release build, #387 a batch across two models that cannot share VRAM, #398 context-management edits, #399 truncation cloning the prompt per search step, #400 echoed request fields, #401 n completions cloning the prompt, #402 encoding and grammar compiling on the async workers, #407 extreme image aspect ratios.
 - **Models and loading:** #360 a dense model beside a mixture in one server (the dense one whole on its card, the mixture's slots on what both cards leave); #328 K and V shared between models of the same shape (a base model and its fine-tune, or two quants), opt-in with #43's dial.
@@ -113,6 +109,7 @@ When Qwen4-Flash and Qwen4-27B are released and run, **Qwen3.8-Flash-Next and Qw
 ## Later
 
 - #445 an experiment: an output-only vocabulary allow-list.
+- #43 an experiment: reusing K and V after an earlier part of a conversation changed.
 - #344 RoPE scaling (YaRN) past the model's trained 256K.
 - #342 prompt reading that falls 4× in its last quarter near 1M tokens (cold prefills only).
 - #314 tagged releases with a Linux CUDA build, once the engine is ready for a release.
