@@ -29,7 +29,6 @@ Running beside the DFlash round. Each gets a review, a fix round, GPU tests on r
 - #434 synthetic models (#429);
 - #427 a layer split's pass handed over group by group (#412);
 - #410 a large `--ubatch-size` lending its scratch (#409);
-- #430 a returned loan filling the drafter's slots first (#423), to be evaluated;
 - #443 LoRA adapters (#45);
 - #442 the study of llama.cpp's Vulkan backend.
 
@@ -43,7 +42,7 @@ Next, after steps 1 and 2. A first attempt began on 2026-12-16 and stopped befor
 - #161 an agent turn resumed at its prompt's end;
 - #29 unload and stop that do not wait for the drive;
 - #354 the MTP block's step and the rest as graphs, and #341 step N+1 queued while step N runs;
-- #424 a long prompt's heat evicting the experts the decode after it uses, #425 far-block copies cold for a prompt's newest cells, #415 lent slots refilled all at once;
+- #424 a long prompt's heat evicting the experts the decode after it uses, #425 far-block copies cold for a prompt's newest cells, #415 lent slots refilled all at once, #423 the drafter's lent slots short after a pass (the RAM holds only part of them);
 - #304 the next layer enqueued while the current layer computes;
 - #196 mixture prompts on two cards faster than on one: each expert read once per pass rather than once per group, one-chunk agent turns overlapped too, the split weighed by each card's link (after #427);
 - #366 on two cards, the split chosen by what a session runs, and #414 the tensor split's exchange over the slower card's link;
