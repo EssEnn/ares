@@ -8,7 +8,7 @@ Ares runs GGUF models of the newest architectures. Today it supports:
 - the dense hybrids Qwen3.5 and Qwen3.8 (27B);
 - the mixtures Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`).
 
-In review: Muse Glimmer 1.5 30B (`muse-glimmer`, dense with sliding-window attention, text first: #431, then images and video: #428). Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp` (step 4), and #411 Mistral 5 Nano (NemoChonk-Nano-95B-A7B).
+In review: Muse Glimmer 1.5 30B (`muse-glimmer`, dense with sliding-window attention, text first: #431, then images and video: #428). Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp`: the dense ones load and run today, their speed is in step 3, and #411 Mistral 5 Nano (NemoChonk-Nano-95B-A7B).
 
 ## 1. The DFlash round (now)
 
@@ -46,36 +46,29 @@ Next, after steps 1 and 2. A first attempt began on 2026-12-16 and stopped befor
 - #424 a long prompt's heat evicting the experts the decode after it uses, #425 far-block copies cold for a prompt's newest cells, #415 lent slots refilled all at once;
 - #304 the next layer enqueued while the current layer computes;
 - #366 on two cards, the split chosen by what a session runs, and #414 the tensor split's exchange over the slower card's link;
+- the dense Qwen4 models (they load and run today): #355 far copies for decode and a far stage for prompts once K and V lie in RAM, #365 a tensor split that beats the split by layers;
 - #356 the MTP block after a prompt pass agreeing less in the Shared placement.
 
-## 4. Ready for the coming Qwen4 models
-
-Qwen4-4B and Qwen4-27B are dense, Qwen4-Flash is a mixture like the 35B. The dense ones still need #355 (far copies for decode and a far stage for prompts on the dense pipeline) and #365 (a tensor split that beats the split by layers).
-
-The drive's writes cut to the least (#210, its second half): checkpoints in int8 (or a lossless form) where a measurement allows.
-
-Beside it, the server's tools and grammars: #359 the tokens a grammar forces used as drafts, #358 the mask made during the device's step.
-
-## 5. SSD streaming
+## 4. SSD streaming
 
 A slow drive should not be the user's problem: Strata's speed with much less RAM. This is measured in bytes read a token.
 
 **The targets:** on a machine with 32 GB of RAM and 12 GB of VRAM, streamed from the SSD with a solid context window: Qwen4-35B-A3B at Q8 (UD-Q8_K_XL, about 40 GB of experts), and Qwen3.8-Flash-Next at Q4 (UD-Q4_K_XL, about 111 GB). Then both at once in one process on two cards, sharing one RAM budget and the SSD. And a dense model beside a mixture (#360): the 27B whole on one card, the 35B's expert slots on what both cards leave, in either load order.
 - #248 and #194 each expert read once per prompt, and a RAM tier that holds every expert the RAM allows.
 - #211 one placement by marginal value: how much of VRAM, RAM and the SSD each layer gives the expert cache and K and V, measured at load and while running (takes in the near pages, the prompt cache's rank, and #210's tiers).
-- #210 K and V streamed from the SSD beyond RAM (the indexer's picks measured for locality first), in the store that step 2 shares with the prompt cache.
+- #210 K and V streamed from the SSD beyond RAM (the indexer's picks measured for locality first), in the store shared with the prompt cache; and the drive's writes cut to the least, checkpoints in int8 (or a lossless form) where a measurement allows.
 - #209 the misses computed on an integrated GPU beside the CPU, by a measurement at load (after #207 and the Vulkan expert shaders).
 - #93 read-ahead within the drive's budget.
 - #338 the 35B's n-gram rows held in RAM as an elastic user of `--ram`, so neither the first prompt pass nor decode waits for the drive.
 - #94 stand-in experts.
 - #282 an expert usage profile shipped with the models by name, so the first start is warm.
 
-## 6. The prompt cache
+## 5. The prompt cache
 
 - #29 a stop that does not wait for the drive;
 - #43 reuse K and V after an edit.
 
-## 7. Kernels and dense models
+## 6. Kernels and dense models
 
 - **Measured choices:** #57 (the DFlash drafter's paths in step 1).
 - **From the study of Basalt's kernels:** weight tiles read ahead in a ring for prompts and the experts of a decode step, the draft head's top tokens without writing its logits, and the prompt indexer's scores on tensor cores.
@@ -86,7 +79,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 - **Prompts on more GPU classes:** #435 the chunked delta rule and measured prompt occupancy on Turing and Blackwell, #444 NVFP4 and MXFP4 prompts on FP4 and FP8 tensor cores.
 - **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
 
-## 8. Vulkan: speed and what is left
+## 7. Vulkan: speed and what is left
 
 The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
 - **From the study of llama.cpp's Vulkan backend** (in review: #442; #438-#441 are in step 1): the subgroup width chosen per kernel (#256) and the decode path per device and type (#57), both measured on the AMD and Intel testers' cards.
@@ -98,11 +91,12 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 - **Waiting for a check on an AMD card:** #345 the first start's lines and bound (built).
 - **The rest:** several cards and `--vram` on Vulkan; tuning on AMD and Intel, the warm-up's prices on a cold driver cache (#42).
 
-## 9. Server and features
+## 8. Server and features
 
 - **Bounds and robustness:** #378 a panic in the PDF reader aborting a release build, #387 a batch across two models that cannot share VRAM, #398 context-management edits, #399 truncation cloning the prompt per search step, #400 echoed request fields, #401 n completions cloning the prompt, #402 encoding and grammar compiling on the async workers, #407 extreme image aspect ratios.
 - **Models and loading:** #360 a dense model beside a mixture in one server (the dense one whole on its card, the mixture's slots on what both cards leave); #328 K and V shared between models of the same shape (a base model and its fine-tune, or two quants), opt-in with #43's dial.
 - **Prompts:** #172 several prompts in one pass, and a prompt of a better priority taking over a paused pass.
+- **Tools and grammars:** #359 the tokens a grammar forces used as drafts, #358 the mask made during the device's step.
 - **Decision mode:** #82 forks as rows of one step, images in a decision, and answers that do not depend on the batch.
 - **Running Ares under a supervisor or a dashboard, what is left:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM.
 
