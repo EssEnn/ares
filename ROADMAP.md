@@ -16,6 +16,7 @@ Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. Thi
 - **Muse Glimmer 1.5 30B:** the text model (#431, in review), then its vision tower and video (#428).
 - **DFlash on Vulkan** (#448): the drafter's kernels as shaders, for the dense pipeline and the mixtures.
 - **Vision everywhere:** #450 the image tower on Vulkan for the 27B and the 35B (refused there today), and Muse Glimmer's tower on both backends (#428).
+- **Vulkan fixes from the study of llama.cpp's backend:** #440 cooperative matrices only where the driver computes them right, #441 the driver's fault report when a device is lost; #439 a transfer queue after #438.
 - **The 35B on AMD:** #438 no imported host pages for the RAM tier and far pool (a one-row step takes 24 s on an RX 9070 XT today; the 27B, which imports nothing, takes 33 ms).
 - **Faster DFlash:** #14 few-row kernels, so a verification step of 8 to 16 rows costs little more than one, and the drafter's own kernels made cheaper, from a profile of a step with DFlash.
 - **Draft trees** (#21, in review: #437): one verification for every drafter, as a measured option.
@@ -86,7 +87,7 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 ## 8. Vulkan: speed and what is left
 
 The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
-- **From the study of llama.cpp's Vulkan backend** (in review: #442; #438 is in step 1): #439 a dedicated transfer queue, #440 cooperative matrices gated by driver and architecture, #441 `VK_EXT_device_fault` on a lost device.
+- **From the study of llama.cpp's Vulkan backend** (in review: #442; #438-#441 are in step 1): a dedicated transfer queue, #440 cooperative matrices gated by driver and architecture, #441 `VK_EXT_device_fault` on a lost device.
 - **The host gate on unified memory**, so integrated GPUs need not split a step at the experts.
 - **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#42).
 - **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), prompt steps bounded by their measured price on a driver with a timeout (#42), #207 one memory pool and a sampler without FP64.
