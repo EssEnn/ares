@@ -45,6 +45,7 @@ Next, after steps 1 and 2. A first attempt began on 2026-12-16 and stopped befor
 - #354 the MTP block's step and the rest as graphs, and #341 step N+1 queued while step N runs;
 - #424 a long prompt's heat evicting the experts the decode after it uses, #425 far-block copies cold for a prompt's newest cells, #415 lent slots refilled all at once;
 - #304 the next layer enqueued while the current layer computes;
+- #196 mixture prompts on two cards faster than on one: each expert read once per pass rather than once per group, one-chunk agent turns overlapped too, the split weighed by each card's link (after #427);
 - #366 on two cards, the split chosen by what a session runs, and #414 the tensor split's exchange over the slower card's link;
 - the dense Qwen4 models (they load and run today): #355 far copies for decode and a far stage for prompts once K and V lie in RAM, #365 a tensor split that beats the split by layers;
 - #356 the MTP block after a prompt pass agreeing less in the Shared placement.
@@ -72,7 +73,6 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 
 - **Measured choices:** #57 (the DFlash drafter's paths in step 1).
 - **From the study of Basalt's kernels:** weight tiles read ahead in a ring for prompts and the experts of a decode step, the draft head's top tokens without writing its logits, and the prompt indexer's scores on tensor cores.
-- **Two cards:** #196 two cards read long prompts of the 35B slower than one.
 - **The CPU's share:** #340 AVX-512 forms of the CPU expert kernels and written downs for Q5_K and Q6_K.
 - **Steps in flight:** #339 two sequence groups' decode rounds in flight on a layer split.
 - **Experts with gate and up in two types:** #27.
