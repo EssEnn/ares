@@ -64,12 +64,9 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 - #94 stand-in experts.
 - #282 an expert usage profile shipped with the models by name, so the first start is warm.
 
-## 5. The prompt cache
+## 5. Profiling: the whole pipeline and every kernel
 
-- #29 a stop that does not wait for the drive;
-- #43 reuse K and V after an edit.
-
-## 6. Kernels and dense models
+After SSD streaming. A dense model's speed comes down to its kernels; a mixture's also to the pipeline around them. #451 profiles every pipeline step of the mixtures, on one card and on two (decode at depth, warm agent turns, long prompts), and every kernel of both pipelines. Each stage gets its bound (the link, VRAM bandwidth, compute, the CPU, the drive, or a wait) and how much of it it reaches, so the findings are the bottlenecks that can be fixed, not the hardware's limits. What it finds is filed and built here, beside the kernel work already known:
 
 - **Measured choices:** #57 (the DFlash drafter's paths in step 1).
 - **From the study of Basalt's kernels:** weight tiles read ahead in a ring for prompts and the experts of a decode step, the draft head's top tokens without writing its logits, and the prompt indexer's scores on tensor cores.
@@ -78,6 +75,11 @@ A slow drive should not be the user's problem: Strata's speed with much less RAM
 - **Experts with gate and up in two types:** #27.
 - **Prompts on more GPU classes:** #435 the chunked delta rule and measured prompt occupancy on Turing and Blackwell, #444 NVFP4 and MXFP4 prompts on FP4 and FP8 tensor cores.
 - **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
+
+## 6. The prompt cache
+
+- #29 a stop that does not wait for the drive;
+- #43 reuse K and V after an edit.
 
 ## 7. Vulkan: speed and what is left
 
