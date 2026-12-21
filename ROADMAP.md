@@ -48,7 +48,7 @@ The first release brings more testers. Before it come the bugs a user meets, the
   - #207: integrated GPUs with unified memory;
   - #345 and #438: waiting for a check on an AMD card.
 - **Drafting:** #22 DFlash on a split by layers.
-- **The release** (#314), made by hand through a workflow from main and marked as the latest: tags, a version in `ares --version`, release notes, and one server binary for Linux x86_64 that runs on CUDA (13 or newer; Turing to Blackwell) where the NVIDIA driver is there and on Vulkan otherwise. Linux only: no Windows or WSL.
+- **The release** (#314), made by hand through a workflow from main and marked as the latest: tags, a version in `ares --version`, a minimal changelog by section (breaking changes, features, performance, bug fixes), and one server binary for Linux x86_64 that runs on CUDA (13 or newer; Turing to Blackwell) where the NVIDIA driver is there and on Vulkan otherwise. Linux only: no Windows or WSL.
 
 ## 3. After the first release
 
