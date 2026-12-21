@@ -24,7 +24,6 @@ Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. Thi
 ## 2. Open pull requests: review, fixes and tests before merge (now)
 
 Running beside the DFlash round. Each gets a review, a fix round, GPU tests on real models and, for speed, an A B A B that shows it is worth its code:
-- #434 synthetic models (#429);
 - #427 a layer split's pass handed over group by group (#412);
 - #410 a large `--ubatch-size` lending its scratch (#409);
 - #443 LoRA adapters (#45).
@@ -95,7 +94,7 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 
 ## Tests
 
-Hardware checks run between the steps above, not as a step of their own. #429 synthetic models for every architecture, so tests no longer need Qwen3.5-0.8B (in review: #434).
+Hardware checks run between the steps above, not as a step of their own.
 
 ## When Qwen4 is complete
 
