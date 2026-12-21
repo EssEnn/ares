@@ -148,6 +148,13 @@ An SSD costs a fraction of RAM or VRAM per gigabyte, and a conversation's comput
 - **llama.cpp:** `--slot-save-path` saves and restores a slot's K and V through the server's `/slots` API, by hand.
 - **vLLM and SGLang:** a disk tier through LMCache (vLLM) and SGLang's hierarchical cache, built for servers.
 
+## Decisions (Jev mode)
+
+`POST /v1/systemone` answers typed questions about a state (an email, a ticket, a page) by choosing among fixed options: the answer is the softmax of the option labels' logits at the reply's first token, so nothing is generated. The questions of a request share the state as the start of their prompts: it is read once and forked into each question, its recurrent state copied exactly ([api.md](api.md#decisions)). On the 27B with two slots a decision answers 1.5 to 1.9 times the questions a second of a one-token chat completion per question (2026-11-26).
+
+- **Strata, Basalt, llama.cpp:** no such route. A client can ask a one-token completion per question, which reads the state again for each.
+- **Flide** (OmniJev, the API's reference server, Python and Triton): serves the same API, built for datacenter GPUs (its numbers are on one H200).
+
 ## Several users at once
 
 Ares serves `--parallel` sequences at once (4 by default), each with its own context; prompts are
