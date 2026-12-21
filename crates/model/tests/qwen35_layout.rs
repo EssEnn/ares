@@ -115,6 +115,7 @@ fn the_fused_kernels_write_the_f16_activations_of_a_conversion() {
                         n * heads,
                         width,
                         1e-6,
+                        None,
                     )
                     .unwrap();
                 layers
@@ -129,6 +130,7 @@ fn the_fused_kernels_write_the_f16_activations_of_a_conversion() {
                         heads,
                         width,
                         1e-6,
+                        None,
                     )
                     .unwrap();
             }
@@ -368,6 +370,7 @@ fn the_fused_kernels_by_form() {
                                 n * heads,
                                 128,
                                 1e-6,
+                                None,
                             )
                             .unwrap()
                     }),
@@ -384,6 +387,7 @@ fn the_fused_kernels_by_form() {
                                 heads,
                                 128,
                                 1e-6,
+                                None,
                             )
                             .unwrap()
                     }),
@@ -616,6 +620,7 @@ fn ask(runtime: &Runtime, id: u64, question: &str, sampling: Sampling, max_token
     runtime
         .submit(
             GenerateRequest {
+                lora: None,
                 model: "q".into(),
                 prompt: Prompt::Chat {
                     messages: vec![Message::new(Role::User, question)],

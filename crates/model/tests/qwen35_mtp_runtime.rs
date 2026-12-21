@@ -81,6 +81,7 @@ fn ask(
     runtime
         .submit(
             GenerateRequest {
+                lora: None,
                 model: "q".into(),
                 prompt: Prompt::Chat {
                     messages: vec![Message::new(Role::User, question)],

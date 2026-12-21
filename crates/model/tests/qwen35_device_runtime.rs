@@ -405,6 +405,7 @@ fn ask(runtime: &Runtime, id: u64, question: &str, max_tokens: u32) -> Chat {
     runtime
         .submit(
             GenerateRequest {
+                lora: None,
                 model: "q".into(),
                 prompt: Prompt::Chat {
                     messages: vec![Message::new(Role::User, question)],
@@ -615,6 +616,7 @@ fn ask_with(
         })
     };
     let request = GenerateRequest {
+        lora: None,
         model: "q".into(),
         prompt: Prompt::Chat {
             messages: vec![Message::new(Role::User, question)],
