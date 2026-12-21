@@ -25,7 +25,6 @@ Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. Thi
 ## 2. Open pull requests: review, fixes and tests before merge (now)
 
 Running beside the DFlash round. Each gets a review, a fix round, GPU tests on real models and, for speed, an A B A B that shows it is worth its code:
-- #436 f16 pooled keys by default (the owner's decision);
 - #434 synthetic models (#429);
 - #427 a layer split's pass handed over group by group (#412);
 - #410 a large `--ubatch-size` lending its scratch (#409);
