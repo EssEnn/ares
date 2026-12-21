@@ -32,9 +32,30 @@ Ares aims at the cost per user: more users and more models on the machine you ha
 | GPUs | NVIDIA RTX 20 to 50 (CUDA), AMD and Intel (Vulkan) | NVIDIA, AMD, Intel Arc, Apple | NVIDIA Blackwell | nearly all |
 | Systems | Linux | Windows, Linux, Mac | Linux, Windows | nearly all |
 
-Measurements on the same machines and settings for every engine come with the first release.
-What is measured so far, each with its build and machine, is in
-[Ares compared](docs/user/compared.md).
+### Measured
+
+Every engine on the same machine with the same model, context and budget, filled in for the first
+release. Prompt and decode in tokens a second, with one request and with four at once (the sum of
+the four); memory as the engine holds it. Earlier measurements, each with its build and machine,
+are in [Ares compared](docs/user/compared.md).
+
+| Setup | Engine | Prompt, 1 | Decode, 1 | Prompt, 4 | Decode, 4 | VRAM | RAM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B-A3B Q8, one RTX 4070 12 GB, 512K context, about 22 GB of RAM | Ares | | | | | | |
+| | llama.cpp | | | | | | |
+| | Strata | | | | | | |
+| Qwen3.8-Flash-Next, one RTX 4070 12 GB, 512K context, about 22 GB of RAM | Ares | | | | | | |
+| | llama.cpp | | | | | | |
+| | Strata | | | | | | |
+| Qwen3.8-27B, RTX 4070 + RTX 3060 | Ares | | | | | | |
+| | llama.cpp | | | | | | |
+| Qwen4-35B-A3B and Flash-Next at once, one RTX 4070 12 GB | Ares | | | | | | |
+| Qwen4-35B-A3B Q8, one RTX 4080 16 GB, 64 GB of RAM | Ares | | | | | | |
+| | llama.cpp | | | | | | |
+| | Strata | | | | | | |
+| Qwen3.8-Flash-Next, one RTX 4080 16 GB, 64 GB of RAM | Ares | | | | | | |
+| | llama.cpp | | | | | | |
+| | Strata | | | | | | |
 
 vLLM and SGLang are a different kind of engine: they are built for GPU servers and hold the model
 in VRAM by default, with offload to RAM as an option and no SSD tier for experts.
