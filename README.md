@@ -16,9 +16,9 @@ small team that shares one machine: the cards and the RAM it already has, not a 
   one expert cache and one RAM limit.
 - **Models far larger than the VRAM:** experts in VRAM, RAM and on the SSD, under one limit you
   set.
-- **Decisions (Jev mode):** questions about a state answered by choosing among fixed options,
-  without generating, on `/v1/systemone` for every chat model; the questions share the state's
-  prompt ([api.md](docs/user/api.md#decisions)).
+- **Decisions (Jev mode) from the chat model you already run:** no separate decision model.
+  The same loaded model answers chat requests and `/v1/systemone` decisions at once, by choosing
+  among fixed options without generating ([api.md](docs/user/api.md#decisions)).
 - **The prompt cache on the SSD:** conversations resume after an unload or a restart, with a
   daily write limit that sets the drive's wear.
 
@@ -31,7 +31,7 @@ Ares aims at the cost per user: more users and more models on the machine you ha
 | Several requests at once | on by default (4), with a floor of speed beside long prompts | opt-in, one by default | opt-in, one by default | on by default (slots) |
 | Several models in one server | mixtures share one expert cache and one RAM limit | one model per server | several only on separate cards | a router with a process per model, nothing shared |
 | Prompt cache on the SSD | with `--cache`, all models in one directory, a daily write limit | an SSD tier for parked conversations, kept over restarts opt-in | ? | slots saved and restored by hand (`--slot-save-path`) |
-| Decisions (Jev mode, `/v1/systemone`) | for every chat model, the questions forked from one state | no | no | no |
+| Decisions (Jev mode, `/v1/systemone`) | from any loaded chat model, beside its chat requests | no | no | no |
 | A mixture larger than VRAM and RAM | experts in VRAM, RAM and on the SSD, under one limit | full speed wants RAM for all experts plus about 10 GB; from the SSD "much slower" | experts in VRAM, on a peer card, in RAM and on the SSD | experts on the CPU, through the page cache |
 | GPUs | NVIDIA RTX 20 to 50 (CUDA), AMD and Intel (Vulkan) | NVIDIA, AMD, Intel Arc, Apple | NVIDIA Blackwell | nearly all |
 | Systems | Linux | Windows, Linux, Mac | Linux, Windows | nearly all |
