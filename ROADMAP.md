@@ -18,7 +18,7 @@ Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. Thi
 - **Vision everywhere:** #450 the image tower on Vulkan for the 27B and the 35B (refused there today), and Muse Glimmer's tower on both backends (#428).
 - **Vulkan fixes from the study of llama.cpp's backend:** #439 a transfer queue (#438 is merged).
 - **Faster DFlash:** #14 few-row kernels, so a verification step of 8 to 16 rows costs little more than one, and the drafter's own kernels made cheaper, from a profile of a step with DFlash.
-- **Draft trees** (#21, in review: #437): one verification for every drafter, as a measured option.
+- **Draft trees** (#21, in review: #437): one verification for every drafter, chosen by price each step. #456 the copy-heavy prompts' two speed modes at the drafting policy's start.
 - **DFlash on mixtures:** #247 a drafter that pays with experts in RAM, #22 on a split by layers with its rows made on the device, #57 its fixed paths measured, #205 every drafter at once where VRAM allows.
 
 ## 2. Open pull requests: review, fixes and tests before merge (now)
@@ -34,7 +34,7 @@ Next, after steps 1 and 2. A first attempt began on 2026-12-16 and stopped befor
 **What counts most for speed: agent runs.** A conversation grows turn by turn, so speed work is ranked by decode at long context (64K to 512K), then the short prefill of each new turn on top of the prompt cache. A fixed 50-turn agent session (`tools/agent-replay.py`) is the yardstick beside the depth runs. Cold prefills of very long prompts come last.
 - #363 the load's plan not stable from start to start;
 - #245 VRAM pages and copies of far blocks shared out among parallel requests: running sequences before idle conversations, each with a share by measured need and a minimum for its newest cells, prompt passes apart (#425);
-- #161 an agent turn resumed at its prompt's end;
+- #161 an agent turn resumed at its prompt's end, and #455 the next turn of a drafted reply replaying rows;
 - #29 unload and stop that do not wait for the drive;
 - #354 the MTP block's step and the rest as graphs, and #341 step N+1 queued while step N runs;
 - #424 a long prompt's heat evicting the experts the decode after it uses, #425 far-block copies cold for a prompt's newest cells, #415 lent slots refilled all at once, #423 the drafter's lent slots short after a pass (the RAM holds only part of them);
