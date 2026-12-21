@@ -30,9 +30,7 @@ small team that shares one machine: the cards and the RAM it already has, not a 
   over 16 years at 100 GB a day. K and V of running conversations beyond RAM follow
   ([#210](https://github.com/prometheion/ares/issues/210)).
 
-Ares is not the fastest engine for one request at a time: Basalt and Strata are faster today on
-several setups. Ares aims at the cost per user: more users and more models on the machine you
-have.
+Ares aims at the cost per user: more users and more models on the machine you have.
 
 ### Against other local engines
 
