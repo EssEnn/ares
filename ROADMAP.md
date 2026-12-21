@@ -6,104 +6,146 @@ What comes next, in order. The details of each item are in the GitHub issues nam
 
 Ares runs GGUF models of the newest architectures. Today it supports:
 - the dense hybrids Qwen3.5 and Qwen3.8 (27B);
-- the mixtures Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`).
+- the mixtures Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`);
+- Muse Glimmer 1.5 30B (`muse-glimmer`, dense with sliding-window attention), text since #431.
 
-Muse Glimmer 1.5 30B (`muse-glimmer`, dense with sliding-window attention) reads text since #431; images and video follow (#428). Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp`: the dense ones load and run today, their speed is in step 3, and #411 Mistral 5 Nano (NemoChonk-Nano-95B-A7B).
+Coming:
+- Qwen4-4B, Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp`. The dense ones load and run today.
+- #411 Mistral 5 Nano (NemoChonk-Nano-95B-A7B).
+- #320 DeepSeek-V4.1-Flash: a very large mixture on small hardware. Its new parts are built as pipeline parts for the models that will share them: compressed K and V shared across layers, a sliding window beside sparse selection, hyper-connections, n-gram tables, a second drafter, FP4 experts.
 
-## 1. The DFlash round (now)
+## 1. Now: DFlash and vision everywhere
 
-Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. This round makes DFlash fast and available everywhere:
-- **Muse Glimmer 1.5 30B:** the text model is in (#431); next its vision tower and video (#428), and draft trees on its sliding-window layers (#458, in work).
+In work:
+- **Draft trees** in every model: #458 Muse Glimmer's sliding-window layers. Trees are in both pipelines since #437.
 - **DFlash on Vulkan** (#448): the drafter's kernels as shaders, for the dense pipeline and the mixtures.
-- **Vision everywhere:** #450 the image tower on Vulkan for the 27B and the 35B (refused there today), and Muse Glimmer's tower on both backends (#428).
-- **Vulkan fixes from the study of llama.cpp's backend:** #439 a transfer queue (#438 is merged).
-- **Faster DFlash:** #14 few-row kernels, so a verification step of 8 to 16 rows costs little more than one, and the drafter's own kernels made cheaper, from a profile of a step with DFlash.
-- **Draft trees** (in with #437): #457 the same request giving the same tokens plain and streamed, #456 the copy-heavy prompts' two speed modes at the drafting policy's start.
-- **DFlash on mixtures:** #247 a drafter that pays with experts in RAM, #22 on a split by layers with its rows made on the device, #57 its fixed paths measured, #205 every drafter at once where VRAM allows.
+- **Faster DFlash** (#14): the drafter's own kernels made cheaper, then few-row verification kernels, so a step of 8 to 16 rows costs little more than one.
+- **Vision:** Muse Glimmer's tower on both backends (#450), and video (#428). The qwen3vl tower is on Vulkan since #459.
+- **Vulkan:** #439 a transfer queue, so uploads overlap compute.
 
-## 2. Open pull requests: review, fixes and tests before merge (now)
+## 2. Before the first release
 
-Each gets a review, a fix round, GPU tests on real models and, for speed, an A B A B that shows it is worth its code. None is left in this round.
+The first release brings more testers. Before it come every bug fix, the missing features, and the speed work with large gains. The small speed items and polish wait until after it (step 3).
 
-## 3. Agent runs: decode at depth and warm prefills
+### Bugs
+- **Same request, same tokens:**
+  - #457 a greedy request plain against streamed since #437;
+  - #363 the load's plan and the prompt's expert sums not repeatable from run to run;
+  - #82 exact precision not independent of the batch (#82 also holds the decision mode's forks as rows of one step and images in a decision).
+- **Prompt cache:**
+  - #455 the next turn of a drafted reply replaying rows;
+  - #29 unload and stop that wait for the drive.
+- **Drafting:** #356 the MTP block after a prompt pass agreeing less in the Shared placement.
+- **Server bounds and robustness:**
+  - #378 a panic in the PDF reader aborting a release build;
+  - #387 a batch across two models that cannot share VRAM;
+  - #398 context-management edits;
+  - #399 truncation cloning the prompt per search step;
+  - #400 echoed request fields;
+  - #401 n completions cloning the prompt;
+  - #402 encoding and grammar compiling on the async workers.
+- **Inputs:**
+  - #407 images of extreme aspect ratios;
+  - #249 the per-matrix scale of NVFP4 files.
+- **Tests:** #364 the cache tests that wait for the SSD writer under load.
 
-Next, after steps 1 and 2. A first attempt began on 2026-12-16 and stopped before it had results. It starts again from these issues.
+### SSD streaming
+A slow drive should not be the user's problem: Strata's speed with much less RAM, measured in bytes read a token.
 
-**What counts most for speed: agent runs.** A conversation grows turn by turn, so speed work is ranked by decode at long context (64K to 512K), then the short prefill of each new turn on top of the prompt cache. A fixed 50-turn agent session (`tools/agent-replay.py`) is the yardstick beside the depth runs. Cold prefills of very long prompts come last.
-- #363 the load's plan not stable from start to start;
-- #245 VRAM pages and copies of far blocks shared out among parallel requests: running sequences before idle conversations, each with a share by measured need and a minimum for its newest cells, prompt passes apart (#425);
-- #161 an agent turn resumed at its prompt's end, and #455 the next turn of a drafted reply replaying rows;
-- #29 unload and stop that do not wait for the drive;
-- #354 the MTP block's step and the rest as graphs, and #341 step N+1 queued while step N runs;
-- #424 a long prompt's heat evicting the experts the decode after it uses, #425 far-block copies cold for a prompt's newest cells, #415 lent slots refilled all at once, #423 the drafter's lent slots short after a pass (the RAM holds only part of them);
-- #304 the next layer enqueued while the current layer computes;
-- #196 mixture prompts on two cards faster than on one: each expert read once per pass rather than once per group, one-chunk agent turns overlapped too, the split weighed by each card's link;
-- #366 on two cards, the split chosen by what a session runs, and #414 the tensor split's exchange over the slower card's link;
-- the dense Qwen4 models (they load and run today): #355 far copies for decode and a far stage for prompts once K and V lie in RAM, #365 a tensor split that beats the split by layers;
-- #356 the MTP block after a prompt pass agreeing less in the Shared placement.
+**The targets** are on a machine with 32 GB of RAM and 12 GB of VRAM, streamed from the SSD with a solid context window:
+- Qwen4-35B-A3B at Q8 (UD-Q8_K_XL, about 40 GB of experts);
+- Qwen3.8-Flash-Next at Q4 (UD-Q4_K_XL, about 111 GB);
+- then both at once in one process on two cards, sharing one RAM budget and the SSD.
 
-## 4. SSD streaming
-
-A slow drive should not be the user's problem: Strata's speed with much less RAM. This is measured in bytes read a token.
-
-**The targets:** on a machine with 32 GB of RAM and 12 GB of VRAM, streamed from the SSD with a solid context window: Qwen4-35B-A3B at Q8 (UD-Q8_K_XL, about 40 GB of experts), and Qwen3.8-Flash-Next at Q4 (UD-Q4_K_XL, about 111 GB). Then both at once in one process on two cards, sharing one RAM budget and the SSD. And a dense model beside a mixture (#360): the 27B whole on one card, the 35B's expert slots on what both cards leave, in either load order.
-- #248 and #194 each expert read once per prompt (from the drive too, a whole layer ahead of the router in large passes, as #304 for RAM), and a RAM tier that holds every expert the RAM allows.
-- #211 one placement by marginal value: how much of VRAM, RAM and the SSD each layer gives the expert cache and K and V, measured at load and while running (takes in the near pages, the prompt cache's rank, and #210's tiers).
-- #210 K and V streamed from the SSD beyond RAM (the indexer's picks measured for locality first), in the store shared with the prompt cache; and the drive's writes cut to the least, checkpoints in int8 (or a lossless form) where a measurement allows.
-- #209 the misses computed on an integrated GPU beside the CPU, by a measurement at load (after #207 and the Vulkan expert shaders).
+The work:
+- #248 and #194 each expert read once per prompt, also from the drive, a whole layer ahead of the router in large passes, and a RAM tier that holds every expert the RAM allows.
+- #210 K and V streamed from the SSD beyond RAM, in the store shared with the prompt cache, and the drive's writes cut to the least.
 - #93 read-ahead within the drive's budget.
-- #338 the 35B's n-gram rows held in RAM as an elastic user of `--ram`, so neither the first prompt pass nor decode waits for the drive.
-- #94 stand-in experts.
+- #338 the 35B's n-gram rows held in RAM as an elastic user of `--ram`.
 - #282 an expert usage profile shipped with the models by name, so the first start is warm.
 
-## 5. Profiling: the whole pipeline and every kernel
+### Features
+- **Models and loading:**
+  - #360 a dense model beside a mixture in one server: the dense one whole on its card, the mixture's expert slots on what both cards leave.
+  - #27 routed experts with gate and up in two weight types.
+  - #344 RoPE scaling (YaRN) past the model's trained 256K.
+- **Drafting:** #22 DFlash on a split by layers in both pipelines.
+- **Hardware:**
+  - #207 integrated GPUs with unified memory: one memory pool and a sampler without FP64.
+  - #209 the misses computed on an integrated GPU beside the CPU.
+  - #26 Turing as a tested class (it runs on CUDA; a tester's RTX 2080 Ti reaches about 45 % of Strata).
+  - Waiting for a check on an AMD card: #345 the first start's lines and bound, #438 driver memory instead of imported host pages (both built; steps posted).
 
-After SSD streaming. A dense model's speed comes down to its kernels; a mixture's also to the pipeline around them. #451 profiles every pipeline step of the mixtures, on one card and on two (decode at depth, warm agent turns, long prompts), and every kernel of both pipelines. Each stage gets its bound (the link, VRAM bandwidth, compute, the CPU, the drive, or a wait) and how much of it it reaches, so the findings are the bottlenecks that can be fixed, not the hardware's limits. What it finds is filed and built here, beside the kernel work already known:
+### Speed with large gains
+- **Agent runs:**
+  - #161 an agent turn asked again resumed at its prompt's end (8 times slower than Strata today);
+  - #245 VRAM pages and far-block copies shared out among parallel requests, so an idle conversation does not slow every later one;
+  - #456 the copy-heavy prompts' two speed modes.
+- **Decode after a long prompt:**
+  - #423 and #424 the drafter's slots and the decode's experts restored after a pass (decode at about half its speed in the 300 tokens after a 32K prompt).
+- **Mixture prompts:**
+  - #304 the next layer's experts streamed while the current one computes, ahead of the router (about half of Strata's rate today);
+  - #342 prompts near 1M tokens falling 4x in their last quarter.
+- **Two cards:**
+  - #366 the split chosen by what a session runs;
+  - #339 two sequence groups' decode rounds in flight on a layer split;
+  - #365 a dense Qwen4 tensor split that beats the split by layers.
+- **DFlash on mixtures:** #247 a drafter that pays with experts in RAM (today it makes decode slower there).
+- **LoRA:** #45 prompt speed with an active adapter (25-50 % slower today).
+- **Dense Qwen4:** #355 far copies for decode and a far stage for prompts once K and V lie in RAM.
+- **Vulkan** (#42), with the AMD and Intel testers:
+  - many-row expert kernels for mixture prompts (today a prompt runs the decode kernels in pieces of 8 rows);
+  - attention for wide windows (2 to 6.5 times CUDA's time);
+  - decode near the bandwidth on AMD;
+  - #256 Intel's subgroup width (the decode kernels spill);
+  - an int8 tile path for devices without cooperative matrices;
+  - several cards and `--vram` on Vulkan.
+- **Blackwell:** #444 NVFP4 and MXFP4 prompts on FP4 and FP8 tensor cores.
 
-- **Measured choices:** #57 (the DFlash drafter's paths in step 1).
-- **From the study of Basalt's kernels:** weight tiles read ahead in a ring for prompts and the experts of a decode step, the draft head's top tokens without writing its logits, and the prompt indexer's scores on tensor cores.
-- **The CPU's share:** #340 AVX-512 forms of the CPU expert kernels and written downs for Q5_K and Q6_K.
-- **Steps in flight:** #339 two sequence groups' decode rounds in flight on a layer split.
-- **Experts with gate and up in two types:** #27.
-- **Prompts on more GPU classes:** #435 the chunked delta rule and measured prompt occupancy on Turing and Blackwell, #444 NVFP4 and MXFP4 prompts on FP4 and FP8 tensor cores.
-- **GPU classes:** #249 the per-matrix scale of NVFP4 files, #26 CUDA on Turing (builds and is checked by forcing its paths on newer cards; a run and tuning on a real Turing card are still to come).
+### The release
+#314: tagged releases with a version in `ares --version` and release notes; source only at first.
 
-## 6. Vulkan: speed and what is left
+## 3. After the first release
 
-The mixture models came to Vulkan with the rebuild: the kernels are behind the GPU interface and a step hands missing experts to the decode kernels (#214). Qwen4-35B-A3B now loads on Vulkan through the server, on one card or several split by layers, with its MTP block, and keeps K and V beyond VRAM in RAM as on CUDA. What is left is speed and the rarer paths (#42):
-- **From the study of llama.cpp's Vulkan backend** (docs/dev/studies/llama-cpp-vulkan.md; #438-#441 are in step 1): the subgroup width chosen per kernel (#256) and the decode path per device and type (#57), both measured on the AMD and Intel testers' cards.
-- **The host gate on unified memory**, so integrated GPUs need not split a step at the experts.
-- **Prompts of mixtures:** many-row expert kernels on Vulkan (today a prompt runs the decode kernels in pieces of 8 rows), and an int8 tile path for devices without cooperative matrices (#42).
-- **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), prompt steps bounded by their measured price on a driver with a timeout (#42), #207 one memory pool and a sampler without FP64.
-- **The fused read of the stream mixers** on Vulkan, which is correct but still slower than the separate chain (#42).
-- **First starts:** #367 the kernels' pipelines made in parallel.
-- **Waiting for a check on an AMD card:** #345 the first start's lines and bound, and #438 driver memory instead of imports (both built; steps posted).
-- **The rest:** several cards and `--vram` on Vulkan; tuning on AMD and Intel, the warm-up's prices on a cold driver cache (#42).
+The smaller speed items and polish, and a profile of the whole pipeline.
 
-## 7. Server and features
-
-- **Bounds and robustness:** #378 a panic in the PDF reader aborting a release build, #387 a batch across two models that cannot share VRAM, #398 context-management edits, #399 truncation cloning the prompt per search step, #400 echoed request fields, #401 n completions cloning the prompt, #402 encoding and grammar compiling on the async workers, #407 extreme image aspect ratios.
-- **Models and loading:** #360 a dense model beside a mixture in one server (the dense one whole on its card, the mixture's slots on what both cards leave); #328 K and V shared between models of the same shape (a base model and its fine-tune, or two quants), opt-in with #43's dial.
-- **Prompts:** #172 several prompts in one pass, and a prompt of a better priority taking over a paused pass.
-- **Tools and grammars:** #359 the tokens a grammar forces used as drafts, #358 the mask made during the device's step.
-- **Decision mode:** #82 forks as rows of one step, images in a decision, and answers that do not depend on the batch.
-- **Running Ares under a supervisor or a dashboard, what is left:** #310 a request's own expert figures in its log lines, #312 the load's later phases and live VRAM.
+- **Profiling** (#451): every pipeline step of the mixtures, on one card and on two, and every kernel of both pipelines. Each stage gets its bound and how much of it it reaches, so the findings are the bottlenecks that can be fixed. What it finds is filed and built here.
+- **Mixture pipeline:**
+  - #196 two cards reading long prompts faster than one;
+  - #414 the tensor split's exchange over the slower card's link;
+  - #415 lent slots refilled all at once;
+  - #425 far-block copies cold for a prompt's newest cells;
+  - #172 several prompts in one pass;
+  - #211 one placement by marginal value across VRAM, RAM and the SSD.
+- **Steps:**
+  - #354 the MTP block's step and the rest as graphs;
+  - #341 step N+1 queued while step N runs.
+- **Drafting:**
+  - #57 paths still fixed instead of measured;
+  - #205 every drafter at once where VRAM allows;
+  - #359 the tokens a grammar forces used as drafts;
+  - #358 the grammar's mask made during the device's step.
+- **CPU and GPU classes:**
+  - #340 AVX-512 forms of the CPU expert kernels;
+  - #435 the chunked delta rule and measured prompt occupancy on Turing and Blackwell.
+- **Vulkan:**
+  - #367 the kernels' pipelines made in parallel at a first start;
+  - the fused read of the stream mixers.
+- **Server:**
+  - #310 a request's own expert figures in its log lines;
+  - #312 the load's later phases and live VRAM;
+  - #328 K and V shared between models of the same shape.
 
 ## Tests
 
-Hardware checks run between the steps above, not as a step of their own.
+Hardware checks run between the steps above, not as a step of their own. Before the release, one broad review hunts for bugs across the engine.
 
 ## When Qwen4 is complete
 
-When Qwen4-Flash and Qwen4-27B are released and run, **Qwen3.8-Flash-Next and Qwen3.8-27B leave the supported models**. Ares keeps nothing for compatibility. Dropping the 27B may retire the `qwen35` architecture altogether. The tests then need a small model of the Qwen4 architecture in place of Qwen3.5-0.8B.
+When Qwen4-Flash and Qwen4-27B are released and run, **Qwen3.8-Flash-Next and Qwen3.8-27B leave the supported models**. Ares keeps nothing for compatibility. Dropping the 27B may retire the `qwen35` architecture altogether.
 
 ## Later
 
 - #445 an experiment: an output-only vocabulary allow-list.
 - #43 an experiment: reusing K and V after an earlier part of a conversation changed.
-- #344 RoPE scaling (YaRN) past the model's trained 256K.
-- #342 prompt reading that falls 4× in its last quarter near 1M tokens (cold prefills only).
-- #314 tagged releases with a Linux CUDA build, once the engine is ready for a release.
-
-- #45 LoRA: prompt speed while an adapter is active (adapters are in with #443).
-- #320 DeepSeek-V4.1-Flash: a very large mixture on small hardware, whose new parts (compressed K and V shared across layers, a sliding window beside sparse selection, hyper-connections, n-gram tables, a second drafter, FP4 experts) are built as pipeline parts for the models that will share them.
+- #94 an experiment: stand-in experts as an opt-in rule.
