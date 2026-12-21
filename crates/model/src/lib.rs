@@ -31,5 +31,6 @@ pub mod qwen3vl;
 pub mod qwen4exp;
 pub mod reference;
 pub mod synthetic;
+pub mod yarn;
 
 pub use blocks::far::copies::pause_far_copies;
