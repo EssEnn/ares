@@ -18,7 +18,7 @@ Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. Thi
 - **Vision everywhere:** #450 the image tower on Vulkan for the 27B and the 35B (refused there today), and Muse Glimmer's tower on both backends (#428).
 - **Vulkan fixes from the study of llama.cpp's backend:** #439 a transfer queue (#438 is merged).
 - **Faster DFlash:** #14 few-row kernels, so a verification step of 8 to 16 rows costs little more than one, and the drafter's own kernels made cheaper, from a profile of a step with DFlash.
-- **Draft trees** (#21, in review: #437): one verification for every drafter, chosen by price each step. #456 the copy-heavy prompts' two speed modes at the drafting policy's start.
+- **Draft trees** (in with #437): #456 the copy-heavy prompts' two speed modes at the drafting policy's start.
 - **DFlash on mixtures:** #247 a drafter that pays with experts in RAM, #22 on a split by layers with its rows made on the device, #57 its fixed paths measured, #205 every drafter at once where VRAM allows.
 
 ## 2. Open pull requests: review, fixes and tests before merge (now)
