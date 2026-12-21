@@ -1508,3 +1508,23 @@ async fn a_decision_batch_over_models_that_do_not_fit_together_runs_them_one_at_
         assert_eq!(w.machine.log(), loads, "{devices} units");
     }
 }
+
+/// A batch with a model that is not served loads nothing, whichever request
+/// names it: every name is checked before the first load.
+#[tokio::test]
+async fn a_decision_batch_with_a_model_that_is_not_served_loads_nothing() {
+    let w = world(THREE, &[10, 10]);
+    *w.machine.deciding.lock().unwrap() = true;
+    let app = router_over(w.models.clone(), Config::default());
+    let question = serde_json::json!({"q": {"type": "noul"}});
+    let body = serde_json::json!({"requests": [
+        {"model": "a", "questions": question},
+        {"model": "b", "questions": question},
+        {"model": "nope", "questions": question},
+    ]})
+    .to_string();
+    let (status, value) = json(post(&app, "/v1/systemone", &body).await).await;
+    assert_eq!(status, 404, "{value}");
+    assert!(value.to_string().contains("nope"), "{value}");
+    assert_eq!(w.machine.log(), Vec::<String>::new(), "nothing was loaded");
+}

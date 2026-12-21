@@ -644,6 +644,11 @@ async fn run(
     let id_of = |name: &str, loc: Vec<Json>| {
         app.models.known(name).map_err(|e| refused_model(app, e.into(), name, loc))
     };
+    // Every name is checked before the first load, in the order of the body:
+    // a batch that is refused loads nothing, and takes no other model's room.
+    for (i, requested) in named.iter().enumerate() {
+        id_of(requested, loc(i))?;
+    }
     let main_id = match asked.iter().position(|r| r.model.is_none() || asked.len() == 1) {
         Some(i) => id_of(&named[i], loc(i))?,
         None => match model.as_deref().filter(|name| !name.is_empty() && *name != DEFAULT_MODEL) {
@@ -692,18 +697,15 @@ fn refused_model(app: &App, error: ApiError, requested: &str, loc: Vec<Json>) ->
 
 /// [`run`] of requests whose models cannot all be held at once: each model in
 /// the order the body first names it, held while its requests run and let go
-/// before the next is loaded. Every model is known to be served before any
-/// request runs; a request that fails ends the batch, and the models after
-/// its own are not loaded.
+/// before the next is loaded. [`run`] has checked that every model is served;
+/// a request that fails ends the batch, and the models after its own are not
+/// loaded.
 async fn one_model_at_a_time(
     app: &App,
     asked: Vec<Asked>,
     named: &[String],
     loc: &(dyn Fn(usize) -> Vec<Json> + Sync),
 ) -> Result<Vec<(Vec<Question>, DecisionResult)>, Refusal> {
-    for (i, requested) in named.iter().enumerate() {
-        app.models.known(requested).map_err(|e| refused_model(app, e.into(), requested, loc(i)))?;
-    }
     let mut asked: Vec<Option<Asked>> = asked.into_iter().map(Some).collect();
     let mut results: Vec<Option<(Vec<Question>, DecisionResult)>> = vec![None; named.len()];
     for (first, requested) in named.iter().enumerate() {
