@@ -79,7 +79,7 @@ starts Ares, checks that it came up and serves the models on one address.
 |---|---|
 | Linux | with your GPU's driver: NVIDIA's, or a Vulkan 1.2 driver such as Mesa's for AMD and Intel |
 | [Rust](https://rustup.rs) | `rustup`; the repository picks the version |
-| CUDA toolkit 13 | for NVIDIA RTX 30, 40 and 50 cards; RTX 20 and GTX 16 with `ARES_CUDA_ARCHS=75,86,89,120`; leave it out for any other GPU |
+| CUDA toolkit 13 | for NVIDIA RTX 20, 30, 40 and 50 and GTX 16 cards; leave it out for any other GPU |
 | `glslc` 2024 or newer | for the Vulkan shaders, from the Vulkan SDK or LunarG's `shaderc` |
 
 **Linux only, by design.** Ares keeps most of the RAM it is given pinned for the GPU (the experts'
