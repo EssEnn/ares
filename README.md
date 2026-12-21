@@ -63,9 +63,6 @@ are in [Ares compared](docs/user/compared.md).
 vLLM and SGLang are a different kind of engine: they are built for GPU servers and hold the model
 in VRAM by default, with offload to RAM as an option and no SSD tier for experts.
 
-> **Ares is experimental.** There is no release yet, and options, the API and the files it keeps
-> change without notice.
-
 ## Get started
 
 ### With Easy-Ares
