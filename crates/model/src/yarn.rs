@@ -122,6 +122,12 @@ impl Yarn {
         optional("rope.scaling.yarn_beta_fast", &mut yarn.beta_fast, false)?;
         optional("rope.scaling.yarn_beta_slow", &mut yarn.beta_slow, false)?;
         optional("rope.scaling.yarn_ext_factor", &mut yarn.ext_factor, true)?;
+        if yarn.ext_factor > 1.0 {
+            return Err(keys.bad(
+                "rope.scaling.yarn_ext_factor",
+                format!("is {}, more than 1", yarn.ext_factor),
+            ));
+        }
         optional("rope.scaling.yarn_attn_factor", &mut yarn.attn_factor, false)?;
         optional("rope.scaling.attn_factor", &mut yarn.rope_attn_factor, false)?;
         optional("rope.scaling.yarn_log_multiplier", &mut yarn.log_multiplier, true)?;
@@ -170,6 +176,21 @@ impl Yarn {
         let y = (i as f64 - low) / (high - low).max(0.001);
         let mix = (1.0 - y.clamp(0.0, 1.0)) * f64::from(self.ext_factor);
         interpolated * (1.0 - mix) + angle * mix
+    }
+}
+
+impl Yarn {
+    /// The scaling as the devices' rotary table takes it, for `dim` rotated
+    /// values and the frequency base `freq_base`.
+    pub fn device(&self, dim: usize, freq_base: f32) -> ares_gpu::RopeYarn {
+        let [low, high] = self.correction(dim, freq_base);
+        ares_gpu::RopeYarn {
+            factor: self.factor,
+            low: low as u32,
+            high: high as u32,
+            keep: self.ext_factor,
+            magnitude: self.magnitude() as f32,
+        }
     }
 }
 
