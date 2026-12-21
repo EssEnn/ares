@@ -48,7 +48,7 @@ Next, after steps 1 and 2. A first attempt began on 2026-12-16 and stopped befor
 A slow drive should not be the user's problem: Strata's speed with much less RAM. This is measured in bytes read a token.
 
 **The targets:** on a machine with 32 GB of RAM and 12 GB of VRAM, streamed from the SSD with a solid context window: Qwen4-35B-A3B at Q8 (UD-Q8_K_XL, about 40 GB of experts), and Qwen3.8-Flash-Next at Q4 (UD-Q4_K_XL, about 111 GB). Then both at once in one process on two cards, sharing one RAM budget and the SSD. And a dense model beside a mixture (#360): the 27B whole on one card, the 35B's expert slots on what both cards leave, in either load order.
-- #248 and #194 each expert read once per prompt, and a RAM tier that holds every expert the RAM allows.
+- #248 and #194 each expert read once per prompt (from the drive too, a whole layer ahead of the router in large passes, as #304 for RAM), and a RAM tier that holds every expert the RAM allows.
 - #211 one placement by marginal value: how much of VRAM, RAM and the SSD each layer gives the expert cache and K and V, measured at load and while running (takes in the near pages, the prompt cache's rank, and #210's tiers).
 - #210 K and V streamed from the SSD beyond RAM (the indexer's picks measured for locality first), in the store shared with the prompt cache; and the drive's writes cut to the least, checkpoints in int8 (or a lossless form) where a measurement allows.
 - #209 the misses computed on an integrated GPU beside the CPU, by a measurement at load (after #207 and the Vulkan expert shaders).
