@@ -10,25 +10,14 @@ Ares is a local inference server for GGUF models on one to a few consumer GPUs. 
 with the OpenAI and Anthropic APIs, so agents such as Claude Code work with it. It is made for a
 small team that shares one machine: the cards and the RAM it already has, not a GPU server.
 
-- **Several users at once.** Agents and users run side by side, each with its own context
-  (`--parallel`, 4 by default). A long prompt is read in pieces beside running answers, which
-  keep a floor of speed (`--generation-floor`), and every conversation's next turn starts from
-  the prompt cache.
-- **Several models on one machine.** Two mixtures of experts, for example Qwen4-35B-A3B for quick
-  requests and Flash-Next for hard ones, load side by side on the same cards and answer without
-  a reload between their requests. They share one expert cache and one RAM limit, which leans
-  towards the model in use. A run with two real mixtures is still to be measured
-  ([#120](https://github.com/prometheion/ares/issues/120)).
-- **A model far larger than the VRAM, in little RAM.** A mixture keeps its experts in VRAM, RAM
-  and on the SSD under one limit you set. Flash-Next (87 GiB) decodes 8 to 9 tokens a second on
-  one RTX 4080 with 16 GB of free RAM.
-- **The prompt cache on the SSD, under a daily write limit.** With `--cache <DIR>` the computed
-  state of every conversation (K and V, checkpoints of each turn) goes to the SSD when it leaves
-  RAM, so a conversation resumes after an unload and a restart instead of reading its prompt
-  again. An SSD costs a fraction of RAM per gigabyte. `--cache-write-budget` caps what is
-  written in a day, so you choose the drive's wear: a 1 TB drive rated for 600 TB written lasts
-  over 16 years at 100 GB a day. K and V of running conversations beyond RAM follow
-  ([#210](https://github.com/prometheion/ares/issues/210)).
+- **Several users at once:** each with its own context, answers that keep their pace beside a
+  long prompt, and every next turn from the prompt cache.
+- **Several models on one machine:** mixtures of experts side by side on the same cards, sharing
+  one expert cache and one RAM limit.
+- **Models far larger than the VRAM:** experts in VRAM, RAM and on the SSD, under one limit you
+  set.
+- **The prompt cache on the SSD:** conversations resume after an unload or a restart, with a
+  daily write limit that sets the drive's wear.
 
 Ares aims at the cost per user: more users and more models on the machine you have.
 
@@ -38,21 +27,24 @@ Ares aims at the cost per user: more users and more models on the machine you ha
 | --- | --- | --- | --- | --- |
 | Several requests at once | on by default (4), with a floor of speed beside long prompts | opt-in, one by default | opt-in, one by default | on by default (slots) |
 | Several models in one server | mixtures share one expert cache and one RAM limit | one model per server | several only on separate cards | a router with a process per model, nothing shared |
-| Prompt cache on the SSD | on with `--cache`, all models in one directory, a daily write limit | an SSD tier for parked conversations, kept over restarts opt-in | ? | slots saved and restored by hand (`--slot-save-path`) |
+| Prompt cache on the SSD | with `--cache`, all models in one directory, a daily write limit | an SSD tier for parked conversations, kept over restarts opt-in | ? | slots saved and restored by hand (`--slot-save-path`) |
 | A mixture larger than VRAM and RAM | experts in VRAM, RAM and on the SSD, under one limit | full speed wants RAM for all experts plus about 10 GB; from the SSD "much slower" | experts in VRAM, on a peer card, in RAM and on the SSD | experts on the CPU, through the page cache |
 | GPUs | NVIDIA RTX 20 to 50 (CUDA), AMD and Intel (Vulkan) | NVIDIA, AMD, Intel Arc, Apple | NVIDIA Blackwell | nearly all |
 | Systems | Linux | Windows, Linux, Mac | Linux, Windows | nearly all |
 
-Measured, each with its build, machine and budget in [Ares compared](docs/user/compared.md):
-- **Ahead:** against Strata with Flash-Next in 40 GiB of RAM on one RTX 4060 Ti, decode 1.5 to
-  3.4 times and prompts 1.6 to 2.3 times, with about 8 GiB more RAM left free. Against
-  llama.cpp with the 35B on a 12 GB card in 11 GiB of RAM, prompts 12 times and decode 1.8 to
-  4.4 times.
-- **Behind:** Strata reads the 35B's prompts 1.5 to 2 times as fast on an RTX 4080
-  ([#304](https://github.com/prometheion/ares/issues/304)) and answers an agent turn asked again
-  sooner ([#161](https://github.com/prometheion/ares/issues/161)). Basalt decodes the 35B 1.6 to
-  2.1 times as fast on an RTX 5060 Ti and reads its prompts 3 to 11 times as fast
-  ([#248](https://github.com/prometheion/ares/issues/248)).
+**Measured** (tokens a second unless named; build, machine and budget of each row in
+[Ares compared](docs/user/compared.md)):
+
+| Model and setup | | Ares | Other engine |
+| --- | --- | ---: | ---: |
+| Flash-Next UD-Q4_K_XL, 40 GiB of RAM, one RTX 4060 Ti, against Strata 0.2.22 | decode, first ask | 13.0-17.3 | 4.6-8.5 |
+| | prompt of 32K | 836 | 516-527 |
+| | RAM left free | 20.1 GiB | 12.0-12.4 GiB |
+| Qwen4-35B-A3B, one RTX 4070 12 GB, 11 GiB of RAM, against llama.cpp `--n-cpu-moe` | prompt | 1,364 | 108.7 |
+| | decode | 32-47 | 8.9-22.8 |
+| Qwen4-35B-A3B Q4_K_XL, one RTX 4080, against Strata 0.2.31 ([#304](https://github.com/prometheion/ares/issues/304)) | prompt of 16K | 3,203 | 5,381 |
+| Qwen4-35B-A3B, one RTX 5060 Ti, against Basalt v0.7.1 ([#248](https://github.com/prometheion/ares/issues/248)) | prompt of 32K | 1,733 | 6,837 |
+| | decode with drafts | 89-91 | 177-193 |
 
 vLLM and SGLang are a different kind of engine: they are built for GPU servers and hold the model
 in VRAM by default, with offload to RAM as an option and no SSD tier for experts.
