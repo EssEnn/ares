@@ -584,7 +584,8 @@ it holds, which gives way only once it is let go, the wait ends instead of lasti
 batch then lets its models go and takes them one at a time, in the order the body first names
 them; models that fit together are still held together and run side by side (#387). Every name
 in the batch is checked before the first load, so a batch with a model that is not served loads
-nothing.
+nothing. The batch holds its models by their ids: two names of one model (an alias and the id)
+hold it once.
 
 **Idle unload.** A model with `idle-unload` is unloaded when no request has held it for that long,
 counted from the end of its last request (decision 19 of the feature checklist).

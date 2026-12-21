@@ -646,14 +646,18 @@ async fn run(
     };
     // Every name is checked before the first load, in the order of the body:
     // a batch that is refused loads nothing, and takes no other model's room.
+    // The models are held by their ids, so that two names of one model hold it
+    // once: a second hold would wait for the model to give way or unload while
+    // the first keeps it.
+    let mut ids = Vec::with_capacity(named.len());
     for (i, requested) in named.iter().enumerate() {
-        id_of(requested, loc(i))?;
+        ids.push(id_of(requested, loc(i))?);
     }
     let main_id = match asked.iter().position(|r| r.model.is_none() || asked.len() == 1) {
-        Some(i) => id_of(&named[i], loc(i))?,
+        Some(i) => ids[i].clone(),
         None => match model.as_deref().filter(|name| !name.is_empty() && *name != DEFAULT_MODEL) {
             Some(_) => id_of(&main()?, body_loc())?,
-            None => id_of(&named[0], loc(0))?,
+            None => ids[0].clone(),
         },
     };
     // Each model is held while the next is loaded, so that the requests on
@@ -661,26 +665,26 @@ async fn run(
     // model is to give, which it gives only once it is let go, the models are
     // taken one at a time instead (#387).
     let mut leases: HashMap<String, Lease> = HashMap::new();
-    for (i, requested) in named.iter().enumerate() {
-        if leases.contains_key(requested) {
+    for (i, id) in ids.iter().enumerate() {
+        if leases.contains_key(id) {
             continue;
         }
         let held: Vec<&Lease> = leases.values().collect();
-        let mut name = requested.clone();
+        let mut name = id.clone();
         match model_beside(app, &mut name, &held).await {
             Ok(Some(lease)) => {
-                leases.insert(requested.clone(), lease);
+                leases.insert(id.clone(), lease);
             }
             Ok(None) => {
                 drop(leases);
-                let results = one_model_at_a_time(app, asked, &named, &loc).await?;
+                let results = one_model_at_a_time(app, asked, &named, &ids, &loc).await?;
                 return Ok((main_id, results));
             }
-            Err(e) => return Err(refused_model(app, e, requested, loc(i))),
+            Err(e) => return Err(refused_model(app, e, &named[i], loc(i))),
         }
     }
-    let work = asked.into_iter().zip(&named).enumerate();
-    let work = work.map(|(i, (request, requested))| (i, request, &leases[requested]));
+    let work = asked.into_iter().zip(&ids).enumerate();
+    let work = work.map(|(i, (request, id))| (i, request, &leases[id]));
     let results = decide_on(app, work.collect(), &loc).await?;
     drop(leases);
     Ok((main_id, results.into_iter().map(|(_, questions, result)| (questions, result)).collect()))
@@ -697,27 +701,29 @@ fn refused_model(app: &App, error: ApiError, requested: &str, loc: Vec<Json>) ->
 
 /// [`run`] of requests whose models cannot all be held at once: each model in
 /// the order the body first names it, held while its requests run and let go
-/// before the next is loaded. [`run`] has checked that every model is served;
+/// before the next is loaded. `named` are the names the requests give, `ids`
+/// the ids of their models. [`run`] has checked that every model is served;
 /// a request that fails ends the batch, and the models after its own are not
 /// loaded.
 async fn one_model_at_a_time(
     app: &App,
     asked: Vec<Asked>,
     named: &[String],
+    ids: &[String],
     loc: &(dyn Fn(usize) -> Vec<Json> + Sync),
 ) -> Result<Vec<(Vec<Question>, DecisionResult)>, Refusal> {
     let mut asked: Vec<Option<Asked>> = asked.into_iter().map(Some).collect();
-    let mut results: Vec<Option<(Vec<Question>, DecisionResult)>> = vec![None; named.len()];
-    for (first, requested) in named.iter().enumerate() {
-        if named[..first].contains(requested) {
+    let mut results: Vec<Option<(Vec<Question>, DecisionResult)>> = vec![None; ids.len()];
+    for (first, id) in ids.iter().enumerate() {
+        if ids[..first].contains(id) {
             continue;
         }
-        let mut name = requested.clone();
+        let mut name = id.clone();
         let lease = model_of(app, &mut name)
             .await
-            .map_err(|e| refused_model(app, e, requested, loc(first)))?;
-        let work = (first..named.len())
-            .filter(|&i| named[i] == *requested)
+            .map_err(|e| refused_model(app, e, &named[first], loc(first)))?;
+        let work = (first..ids.len())
+            .filter(|&i| ids[i] == *id)
             .map(|i| (i, asked[i].take().expect("each request runs once"), &lease))
             .collect();
         for (i, questions, result) in decide_on(app, work, loc).await? {

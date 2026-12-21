@@ -1528,3 +1528,34 @@ async fn a_decision_batch_with_a_model_that_is_not_served_loads_nothing() {
     assert!(value.to_string().contains("nope"), "{value}");
     assert_eq!(w.machine.log(), Vec::<String>::new(), "nothing was loaded");
 }
+
+/// Two names of one model in a batch hold the model once. With a hold for
+/// each, the second waited for the model to unload, as it was asked to while
+/// it loaded, and the model waited for the batch's first hold: the batch
+/// answered never.
+#[tokio::test]
+async fn a_decision_batch_that_names_one_model_twice_holds_it_once() {
+    let w = world(THREE, &[10, 10]);
+    *w.machine.deciding.lock().unwrap() = true;
+    let app = router_over(w.models.clone(), Config::default());
+    let question = serde_json::json!({"q": {"type": "noul"}});
+    let body = serde_json::json!({"requests": [
+        {"model": "first", "questions": question},
+        {"model": "a", "questions": question},
+    ]})
+    .to_string();
+    let weights = w.machine.latch("a");
+    let batch = tokio::spawn(async move { json(post(&app, "/v1/systemone", &body).await).await });
+    w.until_logged("load a").await;
+    w.models.ask_unload("a").unwrap();
+    weights.open();
+    let (status, value) = tokio::time::timeout(Duration::from_secs(20), batch)
+        .await
+        .expect("the batch is answered")
+        .unwrap();
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["results"].as_array().unwrap().len(), 2, "{value}");
+    // The unload asked for comes once the batch is done.
+    w.until("a", "unloaded").await;
+    assert_eq!(w.machine.log(), ["load a", "unload a"]);
+}
