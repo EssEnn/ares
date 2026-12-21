@@ -138,6 +138,16 @@ other `-b` or `-ub` values. Ares used more VRAM (11.7 against 9.7 GiB). This is 
 two settings of llama.cpp; with RAM for all experts in the page cache llama.cpp would be much
 closer.
 
+## The prompt cache on the SSD
+
+An SSD costs a fraction of RAM or VRAM per gigabyte, and a conversation's computed state is worth keeping: reading a long prompt again costs seconds to minutes.
+
+- **Ares:** `--cache <DIR>` keeps K and V and the checkpoints of each turn on the SSD. Texts of 2048 tokens and more are written when they leave RAM, and what RAM and the devices hold is written at an unload or a stop. A conversation then resumes after an unload and after a restart, an earlier turn from its own checkpoint. One directory serves all models. `--cache-write-budget` caps what all models write in any 24 hours; once it is spent, the cache keeps only what RAM holds and still reads what the drive has. `/metrics` reports the day's writes, and `ares --self-check` reads an NVMe drive's wear ([options.md](options.md), [self-check.md](self-check.md)). K and V of running conversations beyond RAM come with [#210](https://github.com/prometheion/ares/issues/210).
+- **What the limit means for the drive:** a drive's rating in terabytes written divided by the daily limit is its life from the cache alone. A 1 TB drive rated for 600 TB written lasts 16 years at 100 GB a day and 8 years at 200 GB. A QLC drive rated for 220 TB written lasts 6 years at 100 GB a day.
+- **Strata:** an SSD tier of its conversation cache for parked conversations, kept over restarts only with `--conversation-spill-persist` (opt-in; [its DETAILS.md](https://github.com/Niko1221/Strata/blob/4f07a6b18/docs/DETAILS.md) at 4f07a6b1). No daily write limit is described.
+- **llama.cpp:** `--slot-save-path` saves and restores a slot's K and V through the server's `/slots` API, by hand.
+- **vLLM and SGLang:** a disk tier through LMCache (vLLM) and SGLang's hierarchical cache, built for servers.
+
 ## Several users at once
 
 Ares serves `--parallel` sequences at once (4 by default), each with its own context; prompts are
