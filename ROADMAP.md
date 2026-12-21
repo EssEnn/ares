@@ -8,22 +8,22 @@ Ares runs GGUF models of the newest architectures. Today it supports:
 - the dense hybrids Qwen3.5 and Qwen3.8 (27B);
 - the mixtures Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`).
 
-In review: Muse Glimmer 1.5 30B (`muse-glimmer`, dense with sliding-window attention, text first: #431, then images and video: #428). Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp`: the dense ones load and run today, their speed is in step 3, and #411 Mistral 5 Nano (NemoChonk-Nano-95B-A7B).
+Muse Glimmer 1.5 30B (`muse-glimmer`, dense with sliding-window attention) reads text since #431; images and video follow (#428). Coming: Qwen4-4B and Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp`: the dense ones load and run today, their speed is in step 3, and #411 Mistral 5 Nano (NemoChonk-Nano-95B-A7B).
 
 ## 1. The DFlash round (now)
 
 Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. This round makes DFlash fast and available everywhere:
-- **Muse Glimmer 1.5 30B:** the text model (#431, in review), then its vision tower and video (#428).
+- **Muse Glimmer 1.5 30B:** the text model is in (#431); next its vision tower and video (#428), and draft trees on its sliding-window layers (#458).
 - **DFlash on Vulkan** (#448): the drafter's kernels as shaders, for the dense pipeline and the mixtures.
 - **Vision everywhere:** #450 the image tower on Vulkan for the 27B and the 35B (refused there today), and Muse Glimmer's tower on both backends (#428).
 - **Vulkan fixes from the study of llama.cpp's backend:** #439 a transfer queue (#438 is merged).
 - **Faster DFlash:** #14 few-row kernels, so a verification step of 8 to 16 rows costs little more than one, and the drafter's own kernels made cheaper, from a profile of a step with DFlash.
-- **Draft trees** (in with #437): #456 the copy-heavy prompts' two speed modes at the drafting policy's start.
+- **Draft trees** (in with #437): #457 the same request giving the same tokens plain and streamed, #456 the copy-heavy prompts' two speed modes at the drafting policy's start.
 - **DFlash on mixtures:** #247 a drafter that pays with experts in RAM, #22 on a split by layers with its rows made on the device, #57 its fixed paths measured, #205 every drafter at once where VRAM allows.
 
 ## 2. Open pull requests: review, fixes and tests before merge (now)
 
-Each gets a review, a fix round, GPU tests on real models and, for speed, an A B A B that shows it is worth its code. None is left in this round besides Glimmer (#431), which is part of the DFlash round.
+Each gets a review, a fix round, GPU tests on real models and, for speed, an A B A B that shows it is worth its code. None is left in this round.
 
 ## 3. Agent runs: decode at depth and warm prefills
 
