@@ -303,8 +303,12 @@ The same fields are the debug lines `request` and `request finished`.
 
 With `--log-format json` the figures are fields beside the text, and a line that says something a
 supervisor reads has an `event` field (under `fields`, where `tracing`'s JSON puts them):
-`load_plan` (split, devices), `device_loaded` (bytes of weights, state, K and V, taken and free,
-upload time), `load_phase` and `load_phase_done` (`phase`: `plan`, `devices`, `budget`, `start`,
+`load_plan` (split, devices), `load_context` (tokens, pages, the most a request holds, sequences),
+`load_formats` (K, V and a mixture's indexer keys), `load_ram` (the limit and what it is taken
+by: step buffers, the embedding table, the image tower, what is left and for what, a checkpoint,
+the floor, the buffers in transit to SSD), `load_estimate` (a mixture's estimate per device:
+weights, state, K and V per 1000 tokens, step buffers, expert slots, the experts it owns, what a
+plan may take), `device_loaded` (bytes of weights, state, K and V, taken and free, upload time), `load_phase` and `load_phase_done` (`phase`: `plan`, `devices`, `budget`, `start`,
 `warm-up`, `prices` or `log`; `ms` when it is done), `model_loaded` (`load_ms`,
 `since_start_ms`: the weights on the devices and the engine started, not yet the end of the
 load), `request_started` (`waited_ms`, prompt, cached and compute tokens), `request_finished`

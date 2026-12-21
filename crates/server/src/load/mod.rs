@@ -944,11 +944,48 @@ fn log_context(
     parallel: u32,
 ) {
     tracing::info!(
+        event = "load_context",
+        context_tokens = context,
+        pages,
+        request_max_tokens = longest,
+        parallel,
         "plan: context of {context} tokens for all sequences together ({why}), {pages} pages; a \
          request holds at most {longest} tokens; {parallel} sequence{} at once ({})",
         if parallel == 1 { "" } else { "s" },
         if options.parallel.is_some() { "as asked" } else { "the default" },
     );
+}
+
+/// The lines `log` writes in the JSON log, as `--log-format json` writes them: each line's
+/// `fields` hold its figures beside the text.
+#[cfg(test)]
+pub(crate) fn json_lines(log: impl FnOnce()) -> Vec<serde_json::Value> {
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, log);
+    let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
 /// The load's last line of the context, for a model whose sequence state is all in VRAM.
@@ -1018,6 +1055,24 @@ mod tests {
         assert!(freed.lock().unwrap().is_none());
         drop(request);
         drop(tier);
+    }
+
+    /// A program that reads the JSON log takes the plan's context from fields, not from the
+    /// sentence (#310).
+    #[test]
+    fn the_plans_line_of_the_context_has_its_figures_as_fields() {
+        let options = LoadOptions::new("model.gguf");
+        let lines = json_lines(|| log_context(&options, 262_144, "as asked", 1024, 131_072, 2));
+        let [line] = lines.as_slice() else { panic!("{lines:?}") };
+        let fields = &line["fields"];
+        assert_eq!(fields["event"], "load_context");
+        assert_eq!(fields["context_tokens"], 262_144);
+        assert_eq!(fields["pages"], 1024);
+        assert_eq!(fields["request_max_tokens"], 131_072);
+        assert_eq!(fields["parallel"], 2);
+        // The text stays as it was.
+        let message = fields["message"].as_str().unwrap();
+        assert!(message.starts_with("plan: context of 262144 tokens"), "{message}");
     }
 
     /// `--help-json` lists these names and the loader dispatches through the same table, so an

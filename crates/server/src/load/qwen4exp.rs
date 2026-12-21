@@ -329,6 +329,15 @@ impl Pipeline for MixtureLoad<'_> {
         log_drafting(&asked, draft_held.as_ref());
         for ((plan, h), per_page) in placement.devices.iter().zip(&held).zip(&page_bytes) {
             tracing::info!(
+                event = "load_estimate",
+                device = h.device.ordinal(),
+                weight_bytes = plan.weights,
+                state_bytes = plan.state,
+                kv_bytes_per_1000_tokens = per_page * 1000 / u64::from(CELLS_PER_PAGE),
+                step_bytes = plan.step,
+                expert_slot_bytes = plan.slots,
+                expert_bytes = plan.experts,
+                room_bytes = h.room,
                 "estimate, device {}: dense weights {}, recurrent state {}, K and V {} per 1000 \
                  tokens, step buffers {}; room for expert slots {}, {:.1} % of the {} of experts it \
                  owns; of the {} a plan may take",
@@ -2173,6 +2182,10 @@ fn log_drafting(asked: &Asked, draft: Option<&Held>) {
         None => "on the device that holds the output head".to_owned(),
     };
     tracing::info!(
+        event = "load_formats",
+        k_format = plan::format_name(asked.kv.0),
+        v_format = plan::format_name(asked.kv.1),
+        indexer_key_format = plan::key_format_name(plan::SERVED_KEYS),
         "plan: K in {}, V in {}, the indexer's pooled keys in {}; {}",
         plan::format_name(asked.kv.0),
         plan::format_name(asked.kv.1),

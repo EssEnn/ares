@@ -1462,6 +1462,9 @@ fn log_split(held: &[Held], split: SplitKind, why_split: &str, spread: &Spread, 
 /// The plan's line of the formats of K and V and the drafters.
 fn log_drafting(options: &LoadOptions, asked: &Asked, held: &[Held], placement: &Placement) {
     tracing::info!(
+        event = "load_formats",
+        k_format = plan::format_name(asked.kv.0),
+        v_format = plan::format_name(asked.kv.1),
         "plan: K in {}, V in {}; {}",
         plan::format_name(asked.kv.0),
         plan::format_name(asked.kv.1),
