@@ -52,7 +52,7 @@ The first release brings more testers. Before it come the bugs a user meets, the
 
 ## 3. After the first release
 
-- **Profiling** (#451) of every pipeline step and kernel; what it finds is built here.
+- **Profiling** (#451) of every pipeline step and kernel, and of serving many at once: parallel requests, and several models side by side over the unified expert cache and shared K and V. What it finds is built here, new methods included.
 - **Bugs at the edges:**
   - drafting and determinism: #356, #82;
   - the prompt cache: #29, #364;
