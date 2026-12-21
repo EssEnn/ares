@@ -13,7 +13,7 @@ Muse Glimmer 1.5 30B (`muse-glimmer`, dense with sliding-window attention) reads
 ## 1. The DFlash round (now)
 
 Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. This round makes DFlash fast and available everywhere:
-- **Muse Glimmer 1.5 30B:** the text model is in (#431); next its vision tower and video (#428), and draft trees on its sliding-window layers (#458).
+- **Muse Glimmer 1.5 30B:** the text model is in (#431); next its vision tower and video (#428), and draft trees on its sliding-window layers (#458, in work).
 - **DFlash on Vulkan** (#448): the drafter's kernels as shaders, for the dense pipeline and the mixtures.
 - **Vision everywhere:** #450 the image tower on Vulkan for the 27B and the 35B (refused there today), and Muse Glimmer's tower on both backends (#428).
 - **Vulkan fixes from the study of llama.cpp's backend:** #439 a transfer queue (#438 is merged).
