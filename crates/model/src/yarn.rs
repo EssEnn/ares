@@ -18,6 +18,23 @@
 //! `src/llama-model.cpp` set it. The arithmetic is in `f64`, as the references'
 //! angles are.
 
+use crate::files::{FileError, Keys};
+
+/// The keys of a file's rotary scaling, which every architecture with rotary
+/// positions reads ([`Yarn::from_keys`]).
+pub(crate) const KEYS: &[&str] = &[
+    "rope.scaling.type",
+    "rope.scaling.factor",
+    "rope.scaling.original_context_length",
+    "rope.scaling.finetuned",
+    "rope.scaling.attn_factor",
+    "rope.scaling.yarn_log_multiplier",
+    "rope.scaling.yarn_ext_factor",
+    "rope.scaling.yarn_attn_factor",
+    "rope.scaling.yarn_beta_fast",
+    "rope.scaling.yarn_beta_slow",
+];
+
 /// How a model's rotary positions are scaled past its trained context: the
 /// keys `rope.scaling.*` of llama.cpp's files, with llama.cpp's defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +76,56 @@ impl Yarn {
             rope_attn_factor: 1.0,
             log_multiplier: 0.0,
         }
+    }
+
+    /// The scaling a file's keys set (`rope.scaling.*`), `None` when they set
+    /// none: no `rope.scaling.type`, the type `none`, or a factor of 1. `trained`
+    /// is the file's `context_length`, the trained context when the file names
+    /// no other. A type other than `yarn` is refused by name.
+    pub(crate) fn from_keys(keys: &Keys, trained: usize) -> Result<Option<Self>, FileError> {
+        let Some(kind) = keys.get("rope.scaling.type") else { return Ok(None) };
+        match kind.as_str() {
+            Some("none") => return Ok(None),
+            Some("yarn") => {}
+            _ => {
+                return Err(keys.bad(
+                    "rope.scaling.type",
+                    format!("is {kind}; Ares scales rotary positions by yarn only"),
+                ));
+            }
+        }
+        let factor = keys.float("rope.scaling.factor")?;
+        if factor == 1.0 {
+            return Ok(None);
+        }
+        if factor < 1.0 {
+            return Err(keys.bad("rope.scaling.factor", format!("is {factor}, less than 1")));
+        }
+        let original = match keys.get("rope.scaling.original_context_length") {
+            None => trained,
+            Some(_) => keys.uint("rope.scaling.original_context_length")?,
+        };
+        let original_context = u32::try_from(original).map_err(|_| {
+            keys.bad("rope.scaling.original_context_length", "is more than a 32-bit context")
+        })?;
+        let mut yarn = Self::new(factor, original_context);
+        let optional = |suffix: &str, into: &mut f32, may_be_zero: bool| {
+            let Some(value) = keys.get(suffix) else { return Ok(()) };
+            match value.as_f64() {
+                Some(x) if x.is_finite() && (x > 0.0 || may_be_zero && x == 0.0) => {
+                    *into = x as f32;
+                    Ok(())
+                }
+                _ => Err(keys.bad(suffix, format!("is {value}, not a positive float"))),
+            }
+        };
+        optional("rope.scaling.yarn_beta_fast", &mut yarn.beta_fast, false)?;
+        optional("rope.scaling.yarn_beta_slow", &mut yarn.beta_slow, false)?;
+        optional("rope.scaling.yarn_ext_factor", &mut yarn.ext_factor, true)?;
+        optional("rope.scaling.yarn_attn_factor", &mut yarn.attn_factor, false)?;
+        optional("rope.scaling.attn_factor", &mut yarn.rope_attn_factor, false)?;
+        optional("rope.scaling.yarn_log_multiplier", &mut yarn.log_multiplier, true)?;
+        Ok(Some(yarn))
     }
 
     /// The first and last pair over which the angles blend, for `dim` rotated

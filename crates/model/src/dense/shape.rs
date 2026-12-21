@@ -30,6 +30,9 @@ pub struct Rope {
     /// The base of the geometric series of rotation frequencies (qwen35:
     /// `rope.freq_base`).
     pub freq_base: f32,
+    /// How the angles are scaled past the trained context, `None` for not at
+    /// all (`rope.scaling.*`, [`crate::yarn`]).
+    pub yarn: Option<crate::yarn::Yarn>,
 }
 
 /// The attention layers.
@@ -339,6 +342,7 @@ mod tests {
                     normal: true,
                     sections: [22, 21, 21, 0],
                     freq_base: 500000.0,
+                    yarn: None,
                 },
             },
             recurrent: Recurrent {
