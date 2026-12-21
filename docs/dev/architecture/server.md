@@ -578,6 +578,12 @@ another model is busy (decision 16 of the feature checklist). `/v1/models` shows
 with `waiting for room: ...`. The cost: with requests for two models that cannot be loaded
 together, the server alternates at the pace of its loads.
 
+One request that holds a model while it waits for another (a System One batch over several
+models) waits with `Models::acquire_beside`: when the load it waits for needs the room of a model
+it holds, which gives way only once it is let go, the wait ends instead of lasting forever. The
+batch then lets its models go and takes them one at a time, in the order the body first names
+them; models that fit together are still held together and run side by side (#387).
+
 **Idle unload.** A model with `idle-unload` is unloaded when no request has held it for that long,
 counted from the end of its last request (decision 19 of the feature checklist).
 
