@@ -3,7 +3,7 @@
 The details behind the table in the [README](../../README.md#against-other-local-engines). Each
 number links to where it was measured and names the build, machine, model and budget the source
 gives; where the source gives none of them, the line says so. The machines (A to E) are described
-in [results.md](results.md#the-machines). Where nothing was measured, this page says so.
+in [results-2026-11.md](../dev/experiments/results-2026-11.md#the-machines). Where nothing was measured, this page says so.
 
 The other engines' features come from their own docs at these versions:
 
@@ -59,12 +59,12 @@ Ares is not the fastest engine for one request at a time.
   no drafter (it could not draft with that file then), Strata with MTP drafts and no RAM limit.
   With Strata's own pack and MTP block (Ares `ram 62G`): Strata 37 and 622, Ares 32.7 and 433
   (1.5 times the decode and the prompts on the first file, 1.1 and 1.4 on the second; the model
-  fits neither the cards nor the 62 GiB of RAM) ([results.md](results.md#flash-next-qwen38-flash-next-mixture-of-experts),
+  fits neither the cards nor the 62 GiB of RAM) ([results-2026-11.md](../dev/experiments/results-2026-11.md#flash-next-qwen38-flash-next-mixture-of-experts),
   [two-small-cards.md](../dev/experiments/two-small-cards.md)).
 - **llama.cpp on the dense 27B** that fits the card (machine A, RTX 4080, 2026-11-30, Ares
   0a8ffef5, IQ3_XXS; the llama.cpp build is not recorded): without a drafter llama.cpp decodes 47.1 tok/s against Ares's 44.7, and
   reads a 16k prompt at 1,889 against 1,650 (1,829 with a micro-batch of 2,048)
-  ([results.md](results.md#the-27b-qwen38-27b)).
+  ([results-2026-11.md](../dev/experiments/results-2026-11.md#the-27b-qwen38-27b)).
 
 Work on Ares's prompt speed: [#304](https://github.com/prometheion/ares/issues/304) (stream the
 next layer's experts while a layer computes).
@@ -76,7 +76,7 @@ Ares keeps a mixture's experts in VRAM, RAM and on the SSD under one `--ram` lim
 
 **Ares alone, against the RAM it gets** (machine A, RTX 4080 at a 14.8 GB VRAM limit, 2026-11-30,
 192928b8, Flash-Next UD-IQ4_XS of 87 GiB, a drive of 2.4 GB/s, the free RAM held down by a
-program, median of 6 runs; [results.md](results.md#flash-next-against-the-ram-it-gets-machine-a-2026-11-30-192928b8)):
+program, median of 6 runs; [results-2026-11.md](../dev/experiments/results-2026-11.md#flash-next-against-the-ram-it-gets-machine-a-2026-11-30-192928b8)):
 
 | Machine's RAM | `--ram` | Decode, MTP / none (tok/s) | Prompt, MTP / none (tok/s) | Next turn, MTP / none |
 | --- | --- | ---: | ---: | ---: |
@@ -227,7 +227,7 @@ reading of the other ([features.md](features.md#speed), "Long prompts on a mixtu
 128k, 0.85 at 256k, 1.14 at 512k, against Basalt's 0.29, 0.29, 0.31, 0.34 and 0.46 s: Ares is
 faster at short contexts and slower from 128k on. Flash-Next from the SSD, agent turns asked again
 (machine D, `--ram 40G --cache`, b9005ed9): 1.5-5.6 s against Strata 0.2.22's 0.35-5.0 s
-([results.md](results.md#flash-next-qwen38-flash-next-mixture-of-experts)). Strata resumes a few
+([results-2026-11.md](../dev/experiments/results-2026-11.md#flash-next-qwen38-flash-next-mixture-of-experts)). Strata resumes a few
 tokens before the end of the prompt, Ares at the last page boundary and recomputes the rest; the
 fix is [#161](https://github.com/prometheion/ares/issues/161) (open).
 
@@ -282,7 +282,7 @@ the same card. No measured run of several models against another engine exists.
 ## Hardware and systems
 
 - **Ares**: Linux only. CUDA 13 for NVIDIA RTX 30, 40 and 50, tested on an RTX 4070, 3060, 4060
-  Ti, 5060 Ti and 4080 ([features.md](features.md), [results.md](results.md#the-machines)). RTX
+  Ti, 5060 Ti and 4080 ([features.md](features.md), [results-2026-11.md](../dev/experiments/results-2026-11.md#the-machines)). RTX
   20 (Turing) runs as well: a tester's RTX 2080 Ti served Flash-Next at about 25 tokens a second
   ([#26](https://github.com/prometheion/ares/issues/26)).
   AMD and Intel through Vulkan (`--backend vulkan`) for the 27B, Flash-Next and Qwen4-35B, with

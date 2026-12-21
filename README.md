@@ -38,31 +38,18 @@ Ares aims at the cost per user: more users and more models on the machine you ha
 
 ### Measured
 
-Every engine on the same machine with the same model, context and budget, filled in for the first
-release. Prompt and decode in tokens a second, with one request and with four at once (the sum of
-the four); memory as the engine holds it. Earlier measurements, each with its build and machine,
-are in [Ares compared](docs/user/compared.md).
+How much faster or slower Ares is than the other engine on the same machine, model and budget,
+with four requests at once (the sum of the four). Filled in for the first release; every number,
+with one request too and the memory, is in [Results](docs/user/results.md).
 
-| Setup | Engine | Prompt, 1 | Decode, 1 | Prompt, 4 | Decode, 4 | VRAM | RAM |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Qwen4-35B-A3B Q8, one RTX 4070 12 GB, 512K context, about 22 GB of RAM | Ares | | | | | | |
-| | llama.cpp | | | | | | |
-| | Strata | | | | | | |
-| Qwen3.8-Flash-Next, one RTX 4070 12 GB, 512K context, about 22 GB of RAM | Ares | | | | | | |
-| | llama.cpp | | | | | | |
-| | Strata | | | | | | |
-| Qwen3.8-27B, RTX 4070 + RTX 3060 | Ares | | | | | | |
-| | llama.cpp | | | | | | |
-| Qwen4-35B-A3B and Flash-Next at once, one RTX 4070 12 GB | Ares | | | | | | |
-| Qwen4-35B-A3B Q8, one RTX 4080 16 GB, about 40 GB of RAM | Ares | | | | | | |
-| | llama.cpp | | | | | | |
-| | Strata | | | | | | |
-| Qwen3.8-Flash-Next, one RTX 4080 16 GB, about 40 GB of RAM | Ares | | | | | | |
-| | llama.cpp | | | | | | |
-| | Strata | | | | | | |
-| Qwen3.8-27B, one RTX 4080 16 GB | Ares | | | | | | |
-| | llama.cpp | | | | | | |
-| Qwen4-35B-A3B and Flash-Next at once, one RTX 4080 16 GB, about 40 GB of RAM | Ares | | | | | | |
+| Setup | Against | Prompt | Decode | Memory |
+| --- | --- | ---: | ---: | ---: |
+| Qwen4-35B-A3B Q8, one RTX 4070 12 GB, about 22 GB of RAM | llama.cpp | | | |
+| | Strata | | | |
+| Qwen3.8-Flash-Next, one RTX 4070 12 GB, about 22 GB of RAM | llama.cpp | | | |
+| | Strata | | | |
+| Qwen3.8-27B, RTX 4070 + RTX 3060 | llama.cpp | | | |
+| Qwen3.8-27B, one RTX 4080 16 GB | llama.cpp | | | |
 
 vLLM and SGLang are a different kind of engine: they are built for GPU servers and hold the model
 in VRAM by default, with offload to RAM as an option and no SSD tier for experts.
@@ -129,7 +116,7 @@ models by name and Claude Code.
 - [Models](docs/user/models.md), [hardware](docs/user/hardware.md),
   [options](docs/user/options.md), [the API](docs/user/api.md) and
   [every feature](docs/user/features.md).
-- [Measurements](docs/user/results.md), each with its build and machine.
+- [Results](docs/user/results.md): every measurement, with its build and machine.
 - [Changing Ares](docs/dev/README.md): the architecture, and the rules in [AGENTS.md](AGENTS.md).
 - [What comes next](https://github.com/prometheion/ares/blob/docs/roadmap/ROADMAP.md).
 
