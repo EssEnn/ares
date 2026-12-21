@@ -25,7 +25,6 @@ Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. Thi
 
 Running beside the DFlash round. Each gets a review, a fix round, GPU tests on real models and, for speed, an A B A B that shows it is worth its code:
 - #427 a layer split's pass handed over group by group (#412);
-- #410 a large `--ubatch-size` lending its scratch (#409);
 
 ## 3. Agent runs: decode at depth and warm prefills
 
@@ -39,6 +38,7 @@ Next, after steps 1 and 2. A first attempt began on 2026-12-16 and stopped befor
 - #354 the MTP block's step and the rest as graphs, and #341 step N+1 queued while step N runs;
 - #424 a long prompt's heat evicting the experts the decode after it uses, #425 far-block copies cold for a prompt's newest cells, #415 lent slots refilled all at once, #423 the drafter's lent slots short after a pass (the RAM holds only part of them);
 - #304 the next layer enqueued while the current layer computes;
+- #409 a large `--ubatch-size` that decodes like the default;
 - #196 mixture prompts on two cards faster than on one: each expert read once per pass rather than once per group, one-chunk agent turns overlapped too, the split weighed by each card's link (after #427);
 - #366 on two cards, the split chosen by what a session runs, and #414 the tensor split's exchange over the slower card's link;
 - the dense Qwen4 models (they load and run today): #355 far copies for decode and a far stage for prompts once K and V lie in RAM, #365 a tensor split that beats the split by layers;
