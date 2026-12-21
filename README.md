@@ -32,19 +32,9 @@ Ares aims at the cost per user: more users and more models on the machine you ha
 | GPUs | NVIDIA RTX 20 to 50 (CUDA), AMD and Intel (Vulkan) | NVIDIA, AMD, Intel Arc, Apple | NVIDIA Blackwell | nearly all |
 | Systems | Linux | Windows, Linux, Mac | Linux, Windows | nearly all |
 
-**Measured** (tokens a second unless named; build, machine and budget of each row in
-[Ares compared](docs/user/compared.md)):
-
-| Model and setup | | Ares | Other engine |
-| --- | --- | ---: | ---: |
-| Flash-Next UD-Q4_K_XL, 40 GiB of RAM, one RTX 4060 Ti, against Strata 0.2.22 | decode, first ask | 13.0-17.3 | 4.6-8.5 |
-| | prompt of 32K | 836 | 516-527 |
-| | RAM left free | 20.1 GiB | 12.0-12.4 GiB |
-| Qwen4-35B-A3B, one RTX 4070 12 GB, 11 GiB of RAM, against llama.cpp `--n-cpu-moe` | prompt | 1,364 | 108.7 |
-| | decode | 32-47 | 8.9-22.8 |
-| Qwen4-35B-A3B Q4_K_XL, one RTX 4080, against Strata 0.2.31 ([#304](https://github.com/prometheion/ares/issues/304)) | prompt of 16K | 3,203 | 5,381 |
-| Qwen4-35B-A3B, one RTX 5060 Ti, against Basalt v0.7.1 ([#248](https://github.com/prometheion/ares/issues/248)) | prompt of 32K | 1,733 | 6,837 |
-| | decode with drafts | 89-91 | 177-193 |
+Measurements on the same machines and settings for every engine come with the first release.
+What is measured so far, each with its build and machine, is in
+[Ares compared](docs/user/compared.md).
 
 vLLM and SGLang are a different kind of engine: they are built for GPU servers and hold the model
 in VRAM by default, with offload to RAM as an option and no SSD tier for experts.
