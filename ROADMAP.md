@@ -46,7 +46,6 @@ The first release brings more testers. Before it come the bugs a user meets, the
   - several cards and `--vram`.
 - **Hardware:**
   - #207: integrated GPUs with unified memory;
-  - #26: Turing as a tested class (it runs; about 45 % of Strata on a tester's RTX 2080 Ti);
   - #345 and #438: waiting for a check on an AMD card.
 - **Drafting:** #22 DFlash on a split by layers.
 - **The release** (#314): tags, a version in `ares --version` and release notes; source only at first.
@@ -66,7 +65,7 @@ The first release brings more testers. Before it come the bugs a user meets, the
   - drafting: #456, #57, #205, #359, #358;
   - LoRA: #45;
   - dense Qwen4: #355, #365;
-  - CPU and GPU classes: #340, #435, #444;
+  - CPU and GPU classes: #26 (Turing runs; its speed), #340, #435, #444;
   - Vulkan: #367.
 - **New models:** #411 Mistral 5 Nano, #320 DeepSeek-V4.1-Flash.
 
