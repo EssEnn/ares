@@ -982,3 +982,29 @@ fn a_reply_sent_back_is_the_turn_the_chat_route_would_get_back() {
         ])
     );
 }
+
+/// `truncation: "auto"` finds the fewest turns to drop, and no count reads much more than the
+/// turns that fit: a conversation of a million short turns of which the last ten fit is counted
+/// a few dozen times, each over no more than twenty turns (#399).
+#[test]
+fn truncation_finds_the_fewest_turns_and_reads_little_of_a_long_conversation() {
+    use super::{DropSearch, Next};
+    for (turns, fitting) in [(2usize, 1usize), (3, 1), (3, 2), (17, 5), (1_000_000, 10), (64, 63)] {
+        let (mut search, mut trying) = DropSearch::start(turns);
+        let mut kept_read = Vec::new();
+        let dropped = loop {
+            kept_read.push(turns - trying);
+            match search.tried(turns - trying <= fitting) {
+                Next::Try(next) => trying = next,
+                Next::Done(dropped) => break dropped,
+            }
+        };
+        assert_eq!(dropped, Some(turns - fitting), "{turns} turns, {fitting} fit");
+        assert!(kept_read.len() <= 2 * (fitting.ilog2() as usize + 2), "{kept_read:?}");
+        assert!(kept_read.iter().all(|kept| *kept <= 2 * fitting), "{kept_read:?}");
+    }
+    // The last turn alone does not fit: nothing is dropped, after one count.
+    let (mut search, trying) = DropSearch::start(1_000_000);
+    assert_eq!(trying, 999_999);
+    assert_eq!(search.tried(false), Next::Done(None));
+}

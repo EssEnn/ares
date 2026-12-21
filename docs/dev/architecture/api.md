@@ -832,9 +832,12 @@ Only this API's members are read: the chat route's sampler fields (`top_k`, `min
   conversation") the oldest turns leave whole until the prompt and one reply token fit. A turn is
   a user message and what follows up to the next (answer, calls, results, so no result loses its
   call). The leading system messages and the last turn stay; a conversation that does not fit with
-  its last turn alone gets the error. The number of turns is found by halving, counting the prompt
-  for each try (`responses::truncate`). The cut parts the prompt from a cached one at its first
-  turn.
+  its last turn alone gets the error. The whole prompt is counted once; when it does not fit, the
+  number of turns is found from the end: the last turn alone, then twice as many turns kept each
+  time until they do not fit, then by halving between the two (`responses::DropSearch`). Each
+  try counts only the turns it keeps, and copies only those, so no count reads much more than what
+  fits, however long the conversation (#399). The cut parts the prompt from a cached one at its
+  first turn.
 - **The usage.** `input_tokens` is the whole prompt, `input_tokens_details.cached_tokens` the part
   from the prefix cache, `output_tokens` what was generated, and
   `output_tokens_details.reasoning_tokens` the thinking. The response has the chat route's `timings`
