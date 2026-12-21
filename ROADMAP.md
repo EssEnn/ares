@@ -26,7 +26,6 @@ Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. Thi
 Running beside the DFlash round. Each gets a review, a fix round, GPU tests on real models and, for speed, an A B A B that shows it is worth its code:
 - #427 a layer split's pass handed over group by group (#412);
 - #410 a large `--ubatch-size` lending its scratch (#409);
-- #443 LoRA adapters (#45).
 
 ## 3. Agent runs: decode at depth and warm prefills
 
@@ -108,5 +107,5 @@ When Qwen4-Flash and Qwen4-27B are released and run, **Qwen3.8-Flash-Next and Qw
 - #342 prompt reading that falls 4× in its last quarter near 1M tokens (cold prefills only).
 - #314 tagged releases with a Linux CUDA build, once the engine is ready for a release.
 
-- #45 LoRA and adapters per task (llama.cpp's GGUF adapters in review: #443).
+- #45 LoRA: prompt speed while an adapter is active (adapters are in with #443).
 - #320 DeepSeek-V4.1-Flash: a very large mixture on small hardware, whose new parts (compressed K and V shared across layers, a sliding window beside sparse selection, hyper-connections, n-gram tables, a second drafter, FP4 experts) are built as pipeline parts for the models that will share them.
