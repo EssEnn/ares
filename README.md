@@ -50,12 +50,15 @@ are in [Ares compared](docs/user/compared.md).
 | Qwen3.8-27B, RTX 4070 + RTX 3060 | Ares | | | | | | |
 | | llama.cpp | | | | | | |
 | Qwen4-35B-A3B and Flash-Next at once, one RTX 4070 12 GB | Ares | | | | | | |
-| Qwen4-35B-A3B Q8, one RTX 4080 16 GB, 64 GB of RAM | Ares | | | | | | |
+| Qwen4-35B-A3B Q8, one RTX 4080 16 GB, about 40 GB of RAM | Ares | | | | | | |
 | | llama.cpp | | | | | | |
 | | Strata | | | | | | |
-| Qwen3.8-Flash-Next, one RTX 4080 16 GB, 64 GB of RAM | Ares | | | | | | |
+| Qwen3.8-Flash-Next, one RTX 4080 16 GB, about 40 GB of RAM | Ares | | | | | | |
 | | llama.cpp | | | | | | |
 | | Strata | | | | | | |
+| Qwen3.8-27B, one RTX 4080 16 GB | Ares | | | | | | |
+| | llama.cpp | | | | | | |
+| Qwen4-35B-A3B and Flash-Next at once, one RTX 4080 16 GB, about 40 GB of RAM | Ares | | | | | | |
 
 vLLM and SGLang are a different kind of engine: they are built for GPU servers and hold the model
 in VRAM by default, with offload to RAM as an option and no SSD tier for experts.
