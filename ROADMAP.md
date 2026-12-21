@@ -16,8 +16,7 @@ Muse Glimmer ships a DFlash-2 drafter that decodes 1.6 to 1.8 times as fast. Thi
 - **Muse Glimmer 1.5 30B:** the text model (#431, in review), then its vision tower and video (#428).
 - **DFlash on Vulkan** (#448): the drafter's kernels as shaders, for the dense pipeline and the mixtures.
 - **Vision everywhere:** #450 the image tower on Vulkan for the 27B and the 35B (refused there today), and Muse Glimmer's tower on both backends (#428).
-- **Vulkan fixes from the study of llama.cpp's backend:** #439 a transfer queue after #438.
-- **The 35B on AMD:** #438 no imported host pages for the RAM tier and far pool (a one-row step takes 24 s on an RX 9070 XT today; the 27B, which imports nothing, takes 33 ms).
+- **Vulkan fixes from the study of llama.cpp's backend:** #439 a transfer queue (#438 is merged).
 - **Faster DFlash:** #14 few-row kernels, so a verification step of 8 to 16 rows costs little more than one, and the drafter's own kernels made cheaper, from a profile of a step with DFlash.
 - **Draft trees** (#21, in review: #437): one verification for every drafter, as a measured option.
 - **DFlash on mixtures:** #247 a drafter that pays with experts in RAM, #22 on a split by layers with its rows made on the device, #57 its fixed paths measured, #205 every drafter at once where VRAM allows.
@@ -82,7 +81,7 @@ The mixture models came to Vulkan with the rebuild: the kernels are behind the G
 - **Integrated GPUs:** #256 Intel's subgroup width (the decode kernels spill), prompt steps bounded by their measured price on a driver with a timeout (#42), #207 one memory pool and a sampler without FP64.
 - **The fused read of the stream mixers** on Vulkan, which is correct but still slower than the separate chain (#42).
 - **First starts:** #367 the kernels' pipelines made in parallel.
-- **Waiting for a check on an AMD card:** #345 the first start's lines and bound (built).
+- **Waiting for a check on an AMD card:** #345 the first start's lines and bound, and #438 driver memory instead of imports (both built; steps posted).
 - **The rest:** several cards and `--vram` on Vulkan; tuning on AMD and Intel, the warm-up's prices on a cold driver cache (#42).
 
 ## 7. Server and features
