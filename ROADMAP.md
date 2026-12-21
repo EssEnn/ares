@@ -11,8 +11,7 @@ Ares runs GGUF models of the newest architectures. Today it supports:
 
 Coming:
 - Qwen4-4B, Qwen4-27B (dense) and Qwen4-Flash (a mixture), all `qwen4exp`. The dense ones load and run today.
-- #411 Mistral 5 Nano (NemoChonk-Nano-95B-A7B).
-- #320 DeepSeek-V4.1-Flash: a very large mixture on small hardware. Its new parts are built as pipeline parts for the models that will share them: compressed K and V shared across layers, a sliding window beside sparse selection, hyper-connections, n-gram tables, a second drafter, FP4 experts.
+- After the first release: #411 Mistral 5 Nano (NemoChonk-Nano-95B-A7B), and #320 DeepSeek-V4.1-Flash: a very large mixture on small hardware. Its new parts are built as pipeline parts for the models that will share them: compressed K and V shared across layers, a sliding window beside sparse selection, hyper-connections, n-gram tables, a second drafter, FP4 experts.
 
 ## 1. Now: DFlash and vision everywhere
 
