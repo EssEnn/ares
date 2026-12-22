@@ -6,7 +6,9 @@ held to the same references and tests as CUDA's. It is the backend for every GPU
 build does not run ([overview.md, "Scope"](overview.md#scope)).
 
 - The server takes Vulkan devices with `--backend vulkan`, or where the CUDA driver reports no
-  device of a class the build runs.
+  device of a class the build runs, and where the driver is older than the build needs
+  (`ares_cuda::DRIVER_NEEDED`: the toolkit's major version, 13 at least; a warning names both
+  versions).
 - A build without the CUDA toolkit builds `ares-cuda` without kernels (it refuses every CUDA
   device), so a machine without `nvcc` builds the server for Vulkan.
 - The shader compiler (`glslc`) is needed to build, not to run; `build.rs` compiles every
@@ -624,6 +626,16 @@ them, their bits.
   matrices that are not faster, with both times). The check is eight launches of 1 to 4
   ms (a first of each kernel, which makes its pipeline, and three timed) and the pipelines the
   tower needs anyway.
+- **Muse Glimmer's tower** ([images.md](images.md#muse-glimmers-projector)) adds a variant of
+  both attention kernels for heads of 96 values (`TOWER_D=96`, a build variant: 14 336 bytes of
+  shared memory on tiles, 27 904 on matrices; the load of `TowerKernels` takes the head size and
+  makes and measures only its variant) that attends over a range of rows (`attention_window`,
+  one window of a sparse block), and five row kernels: the layer norm in `f32` in place, the
+  exact GELU writing f16 activations (GLSL has no `erf`: Abramowitz and Stegun 7.1.26, as
+  llama.cpp's `unary_ops.glsl`), the positions at half cells at each patch's place, the rotation
+  of three planes of query, key and value with their biases by the patch's column and row, and
+  the gather of the patch rows into the merged rows. The tests hold them to CUDA's semantics as
+  for Qwen's.
 - **Padding.** The weight kernels of this backend take inputs in steps of 64 values, CUDA's in
   steps of 32 (`Kernels::matmul_input_multiple`): `ffn_down` has 4304 inputs, so its rows are
   padded to 4352 here and 4320 there, and the plan of the tower's VRAM works the sizes out
