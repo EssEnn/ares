@@ -580,12 +580,14 @@ together, the server alternates at the pace of its loads.
 
 One request that holds a model while it waits for another (a System One batch over several
 models) waits with `Models::acquire_beside`: when the load it waits for needs the room of a model
-it holds, which gives way only once it is let go, the wait ends instead of lasting forever. The
-batch then lets its models go and takes them one at a time, in the order the body first names
-them; models that fit together are still held together and run side by side (#387). Every name
-in the batch is checked before the first load, so a batch with a model that is not served loads
-nothing. The batch holds its models by their ids: two names of one model (an alias and the id)
-hold it once.
+it holds, which gives way only once it is let go, or when a model it holds is to give way to
+another client's load, the wait ends instead of lasting forever. The batch then lets its models
+go and takes them one at a time, in the order the body first names them, except that a model
+that is to give way to a load someone still waits for (`Models::gives_way`) comes last: taken
+first, it would be unloaded and loaded again for the batch. Models that fit together are still
+held together and run side by side (#387). Every name in the batch is checked before the first
+load, so a batch with a model that is not served loads nothing. The batch holds its models by
+their ids: two names of one model (an alias and the id) hold it once.
 
 **Idle unload.** A model with `idle-unload` is unloaded when no request has held it for that long,
 counted from the end of its last request (decision 19 of the feature checklist).
