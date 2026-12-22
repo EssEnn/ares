@@ -331,7 +331,8 @@ counts the experts per model, not per request.
   every answer the conductor gives itself, so a monitor's counters never fall back) and `Runtime::snapshot_quick` asks it for fresh ones, waiting at most `MONITOR_WAIT`
   (250 ms) before it takes the kept copy (at most about a second old, or the last answer the conductor gave). A step of any kind
   that outlasts the wait, a mixture's decode step streaming experts among them, is answered so. The model's own gauges come from the server, not the engine:
-  `progress.rs` keeps a load's account (phase, bytes uploaded since it began: `ares_model::
+  `progress.rs` keeps a load's account (the phase a client sees, which each of `phases.rs`'s
+  phases sets as it begins: `Phase::shown`; bytes uploaded since it began: `ares_model::
   uploaded_bytes`, a counter of `blocks/arena.rs`'s `Reader::upload`) for `GET /v1/models` and
   `/models/sse`, and at its end the load's time and the VRAM it took of each device
   (`Lease::loaded_in`), for `ares_last_load_seconds` and `ares_vram_bytes{device}`.

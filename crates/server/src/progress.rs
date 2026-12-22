@@ -14,8 +14,11 @@ use std::time::Instant;
 /// Where a load is, as a client sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Load {
-    /// `planning` (opening the file, choosing the placement) or `uploading` (the weights go to
-    /// the devices; the engine's warm-up and measurements follow the last of them).
+    /// `planning` (opening the file, choosing the placement), `uploading` (the weights go to
+    /// the devices and the engine takes its first steps), `warming up` (a mixture's tiers of
+    /// experts fill before the first request) or `measuring` (the price of a step, measured as
+    /// the model will serve). A dense model has no warm-up, and measures its price while it
+    /// uploads.
     pub phase: &'static str,
     /// Bytes of weights uploaded to devices so far.
     pub bytes_done: u64,
