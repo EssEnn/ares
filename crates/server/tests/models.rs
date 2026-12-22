@@ -1434,6 +1434,15 @@ async fn tokenize_without_a_name_loads_nothing_on_every_form() {
 
 // --- holding a model while another loads ---------------------------------------
 
+/// `future`'s output, or a failure that names `what` when it takes longer than
+/// any wait here should: a wait that does not end fails the test instead of
+/// hanging the run.
+async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(20), future)
+        .await
+        .unwrap_or_else(|_| panic!("{what} took longer than 20 s"))
+}
+
 /// Every question answered with its first option, as a deciding engine would.
 fn first_option(request: &ares_api::DecisionRequest) -> ares_api::DecisionOutcome {
     let answers = request
@@ -1456,20 +1465,19 @@ fn first_option(request: &ares_api::DecisionRequest) -> ares_api::DecisionOutcom
 async fn a_wait_for_a_load_that_needs_the_room_of_a_held_model_ends() {
     let ini = "[a]\nmodel = /a.gguf\ncontext = 8\n[b]\nmodel = /b.gguf\ncontext = 8\n";
     let w = world(ini, &[10]);
-    let a = w.models.acquire("a").await.unwrap();
-    let held = [&a];
-    let waited = tokio::time::timeout(Duration::from_secs(20), w.models.acquire_beside("b", &held));
-    assert!(waited.await.expect("the wait ends").unwrap().is_none());
+    let a = within("a", w.models.acquire("a")).await.unwrap();
+    let waited = within("the wait for b", w.models.acquire_beside("b", &[&a])).await;
+    assert!(waited.unwrap().is_none());
     // The wait is given up: a serves again, and b loads once a is let go.
-    assert_eq!(w.models.acquire("a").await.unwrap().id(), "a");
+    assert_eq!(within("a again", w.models.acquire("a")).await.unwrap().id(), "a");
     drop(a);
-    assert_eq!(w.models.acquire("b").await.unwrap().id(), "b");
+    assert_eq!(within("b", w.models.acquire("b")).await.unwrap().id(), "b");
     assert_eq!(w.machine.log(), ["load a", "unload a", "load b"]);
 
     // Room for both: the lease of the second, beside the first.
     let w = world(ini, &[20]);
-    let a = w.models.acquire("a").await.unwrap();
-    let b = w.models.acquire_beside("b", &[&a]).await.unwrap().expect("both fit");
+    let a = within("a", w.models.acquire("a")).await.unwrap();
+    let b = within("b", w.models.acquire_beside("b", &[&a])).await.unwrap().expect("both fit");
     assert_eq!((a.id(), b.id()), ("a", "b"));
     // A name resolves without a load.
     let w = world(THREE, &[10, 10]);
@@ -1499,9 +1507,7 @@ async fn a_decision_batch_over_models_that_do_not_fit_together_runs_them_one_at_
         *w.machine.deciding.lock().unwrap() = true;
         let app = router_over(w.models.clone(), Config::default());
         let answer = async { json(post(&app, "/v1/systemone", &body).await).await };
-        let (status, value) = tokio::time::timeout(Duration::from_secs(20), answer)
-            .await
-            .expect("the batch is answered");
+        let (status, value) = within("the batch", answer).await;
         assert_eq!(status, 200, "{value}");
         let results = value["results"].as_array().unwrap();
         assert_eq!(results.len(), 3, "{value}");
@@ -1549,10 +1555,7 @@ async fn a_decision_batch_that_names_one_model_twice_holds_it_once() {
     w.until_logged("load a").await;
     w.models.ask_unload("a").unwrap();
     weights.open();
-    let (status, value) = tokio::time::timeout(Duration::from_secs(20), batch)
-        .await
-        .expect("the batch is answered")
-        .unwrap();
+    let (status, value) = within("the batch", batch).await.unwrap();
     assert_eq!(status, 200, "{value}");
     assert_eq!(value["results"].as_array().unwrap().len(), 2, "{value}");
     // The unload asked for comes once the batch is done.
