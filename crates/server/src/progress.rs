@@ -78,9 +78,20 @@ fn with_here(change: impl FnOnce(&mut Open)) {
     }
 }
 
-/// The load of this thread has reached `phase`.
+/// The phases a client sees, in the order a load goes through them.
+const PHASES: [&str; 4] = ["planning", "uploading", "warming up", "measuring"];
+
+/// The load of this thread has reached `phase`, one of `PHASES`. The phase a client sees only
+/// moves forward: a load that tries drafters loads the model once for each, all in one account,
+/// and a client would see it start over at `planning` every time.
 pub fn phase(phase: &'static str) {
-    with_here(|load| load.phase = phase);
+    let rank = |phase: &str| PHASES.iter().position(|p| *p == phase);
+    debug_assert!(rank(phase).is_some(), "{phase} is not a phase of a load");
+    with_here(|load| {
+        if rank(phase) > rank(load.phase) {
+            load.phase = phase;
+        }
+    });
 }
 
 /// The files of the model of this thread's load are `bytes` in all.

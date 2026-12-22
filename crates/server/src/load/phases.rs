@@ -58,7 +58,9 @@ impl Phase {
     /// The phase a client sees of the load (`progress::Load::phase`, #312): `planning` up to
     /// the engine's start, `uploading` while the weights go to the devices and the engine takes
     /// its first steps, `warming up` while a mixture's tiers fill, `measuring` while the price
-    /// of a step is measured. `None` keeps the one before: the last lines of the log.
+    /// of a step is measured. `None` keeps the one before: the last lines of the log. The
+    /// account only moves forward, so the loads a trial of drafters runs one after another do
+    /// not take it back to `planning`.
     pub(super) fn shown(self) -> Option<&'static str> {
         match self {
             Phase::Plan | Phase::Devices | Phase::Budget => Some("planning"),
@@ -346,7 +348,14 @@ mod tests {
             phases.begin(phase);
             assert_eq!(seen(), shown, "{phase:?}");
         }
+        // A trial of drafters loads the model again in the same account: the phase a client
+        // sees does not go back.
+        let mut again = Phases::default();
+        again.begin(Phase::Plan);
+        again.begin(Phase::Start);
+        assert_eq!(seen(), "measuring");
         phases.end();
+        again.end();
         crate::progress::finish();
         assert_eq!(crate::progress::of(model), None);
     }
