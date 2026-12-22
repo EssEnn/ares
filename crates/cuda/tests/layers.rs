@@ -703,7 +703,8 @@ fn yarn_pair(pos: [i32; 4], p: usize, rope: &RopeParams, yarn: &RopeYarn) -> (f6
     (angle.cos() * m, angle.sin() * m)
 }
 
-/// YaRN's table (#344) at positions past Qwen4-35B-A3B's trained 262 144, to a million, for
+/// YaRN's table (#344) for Qwen4-35B-A3B's rotary geometry, trained to 262 144 tokens as
+/// Flash-Next and Qwen3.8 27B are, at positions past that, to a million, for
 /// factors 2 and 4, with the trained angle kept whole and in part, and with an empty ramp:
 /// the formula's cosines and sines, scaled by the magnitude.
 #[test]

@@ -303,8 +303,9 @@ mod tests {
         rotation(Some(yarn), angle, i, yarn.correction(dim, freq_base))
     }
 
-    /// Every pair of Qwen4-35B-A3B's rotary embedding (64 rotated values, base
-    /// 10 000 000, trained to 262 144) at positions past the trained context, by
+    /// Every pair of a rotary embedding of 64 rotated values and base 10 000 000
+    /// (Qwen4-35B-A3B's), trained to 262 144 tokens as Flash-Next and Qwen3.8 27B
+    /// are (Qwen4-35B-A3B's files say 1 048 576), at positions past that, by
     /// factors 2 and 4, with llama.cpp's defaults and with the other factors
     /// set: the same angles and magnitude as ggml's, to `f32`'s precision.
     #[test]
