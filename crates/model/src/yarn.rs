@@ -28,7 +28,6 @@ pub(crate) const KEYS: &[&str] = &[
     "rope.scaling.original_context_length",
     "rope.scaling.finetuned",
     "rope.scaling.attn_factor",
-    "rope.scaling.yarn_log_multiplier",
     "rope.scaling.yarn_ext_factor",
     "rope.scaling.yarn_attn_factor",
     "rope.scaling.yarn_beta_fast",
@@ -58,7 +57,9 @@ pub struct Yarn {
     pub attn_factor: f32,
     /// A further factor of the magnitude (`rope.scaling.attn_factor`, 1).
     pub rope_attn_factor: f32,
-    /// DeepSeek's `mscale_all_dim` (`rope.scaling.yarn_log_multiplier`, 0 for none).
+    /// DeepSeek's `mscale_all_dim` (llama.cpp's `rope.scaling.yarn_log_multiplier`, which it
+    /// reads for none of the architectures Ares runs: a file with it is refused for an
+    /// unknown key). 0 for none.
     pub log_multiplier: f32,
 }
 
@@ -83,7 +84,17 @@ impl Yarn {
     /// is the file's `context_length`, the trained context when the file names
     /// no other. A type other than `yarn` is refused by name.
     pub(crate) fn from_keys(keys: &Keys, trained: usize) -> Result<Option<Self>, FileError> {
-        let Some(kind) = keys.get("rope.scaling.type") else { return Ok(None) };
+        let Some(kind) = keys.get("rope.scaling.type") else {
+            // llama.cpp takes a scaling without a type as linear, which Ares does not do.
+            if let Some(key) = KEYS.iter().find(|key| keys.get(key).is_some()) {
+                return Err(keys.bad(
+                    key,
+                    "is given without rope.scaling.type, which llama.cpp takes as linear \
+                     scaling; Ares scales rotary positions by yarn only",
+                ));
+            }
+            return Ok(None);
+        };
         match kind.as_str() {
             Some("none") => return Ok(None),
             Some("yarn") => {}
@@ -130,7 +141,6 @@ impl Yarn {
         }
         optional("rope.scaling.yarn_attn_factor", &mut yarn.attn_factor, false)?;
         optional("rope.scaling.attn_factor", &mut yarn.rope_attn_factor, false)?;
-        optional("rope.scaling.yarn_log_multiplier", &mut yarn.log_multiplier, true)?;
         Ok(Some(yarn))
     }
 
@@ -206,20 +216,29 @@ impl Yarn {
 }
 
 /// The longest sequence a model whose file gives the context `trained` is served
-/// with, when one request may hold `wanted`: the file's own context when the
-/// file scales its positions itself or `wanted` fits in it, else that times
-/// the factor [`Yarn::for_context`] chooses.
-pub fn served_context(trained: u32, file_scales: bool, wanted: u32) -> u32 {
+/// with, when one request may hold `wanted`:
+/// - with the file's own scaling `file`, what it reaches (its factor times its
+///   original context), at least the file's context;
+/// - for a model whose positions a load may scale (`scalable`: some layer
+///   rotates its positions without a window) and `wanted` past the file's
+///   context, that times the factor [`Yarn::for_context`] chooses;
+/// - else the file's context.
+pub fn served_context(trained: u32, file: Option<Yarn>, scalable: bool, wanted: u32) -> u32 {
+    if let Some(file) = file {
+        let reach = f64::from(file.factor) * f64::from(file.original_context);
+        return trained.max(reach.min(f64::from(u32::MAX)) as u32);
+    }
     match Yarn::for_context(wanted, trained) {
-        Some(yarn) if !file_scales => trained.saturating_mul(yarn.factor as u32),
+        Some(yarn) if scalable => trained.saturating_mul(yarn.factor as u32),
         _ => trained,
     }
 }
 
-/// The scaling a model is served with: the file's, else the one a load gives
-/// it when a sequence may hold `longest` ([`Yarn::for_context`]).
-pub fn served(file: Option<Yarn>, longest: u32, trained: u32) -> Option<Yarn> {
-    file.or_else(|| Yarn::for_context(longest, trained))
+/// The scaling a model is served with: the file's, else, for a model whose
+/// positions a load may scale (`scalable`), the one a load gives it when a
+/// sequence may hold `longest` ([`Yarn::for_context`]).
+pub fn served(file: Option<Yarn>, scalable: bool, longest: u32, trained: u32) -> Option<Yarn> {
+    file.or_else(|| Yarn::for_context(longest, trained).filter(|_| scalable))
 }
 
 /// `(cos, sin)` of the unscaled angle `angle` of pair `i`, scaled by `yarn`
@@ -326,14 +345,22 @@ mod tests {
             [(trained + 1, 2.0), (524_288, 2.0), (524_289, 4.0), (1 << 20, 4.0)]
         {
             assert_eq!(Yarn::for_context(longest, trained), Some(Yarn::new(factor, trained)));
-            assert_eq!(served_context(trained, false, longest), trained * factor as u32);
-            assert_eq!(served_context(trained, true, longest), trained);
+            assert_eq!(served_context(trained, None, true, longest), trained * factor as u32);
+            // Positions a load may not scale keep the file's context.
+            assert_eq!(served_context(trained, None, false, longest), trained);
         }
-        assert_eq!(served_context(trained, false, 100_000), trained);
-        let file = Yarn::new(8.0, 32_768);
-        assert_eq!(served(Some(file), 1 << 20, trained), Some(file));
-        assert_eq!(served(None, 1 << 20, trained), Some(Yarn::new(4.0, trained)));
-        assert_eq!(served(None, trained, trained), None);
+        assert_eq!(served_context(trained, None, true, 100_000), trained);
+        // A file's own scaling reaches its factor times its original context, and
+        // never less than the file's context.
+        let file = Yarn::new(4.0, 32_768);
+        assert_eq!(served_context(32_768, Some(file), true, 1 << 20), 131_072);
+        assert_eq!(served_context(131_072, Some(file), true, 1 << 20), 131_072);
+        assert_eq!(served_context(trained, Some(file), true, 1 << 20), trained);
+        assert_eq!(served(Some(file), true, 1 << 20, trained), Some(file));
+        assert_eq!(served(Some(file), false, 1 << 20, trained), Some(file));
+        assert_eq!(served(None, true, 1 << 20, trained), Some(Yarn::new(4.0, trained)));
+        assert_eq!(served(None, false, 1 << 20, trained), None);
+        assert_eq!(served(None, true, trained, trained), None);
     }
 
     /// The pairs of high frequency keep their angles, those of low frequency

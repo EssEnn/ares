@@ -951,14 +951,31 @@ fn log_context(
     );
 }
 
-/// The longest sequence a model trained to `trained` tokens is served with: the file's own
-/// context, or, when one request may hold more (`--context`, within `--max-request-context`)
-/// and the file does not scale its positions itself (`file_scales`), that times YaRN's factor
-/// (#344, `ares_model::yarn`), which the load says.
-fn served_context(options: &LoadOptions, trained: u32, file_scales: bool) -> u32 {
+/// The longest sequence a model whose file gives the context `trained` is served with
+/// (`ares_model::yarn::served_context`, #344): what the file's own scaling `file` reaches; or,
+/// when one request may hold more (`--context`, within `--max-request-context`) and a load may
+/// scale the model's positions (`scalable`), the file's context times YaRN's factor, which the
+/// load says; else the file's context.
+fn served_context(
+    options: &LoadOptions,
+    trained: u32,
+    file: Option<ares_model::yarn::Yarn>,
+    scalable: bool,
+) -> u32 {
     let wanted =
         options.context.unwrap_or(trained).min(options.max_request_context.unwrap_or(u32::MAX));
-    let served = ares_model::yarn::served_context(trained, file_scales, wanted);
+    let served = ares_model::yarn::served_context(trained, file, scalable, wanted);
+    if let Some(file) = file {
+        if served > trained {
+            tracing::info!(
+                "rope: the file scales its positions by YaRN, factor {}, from {} tokens: a \
+                 request may hold up to {served} tokens",
+                file.factor,
+                file.original_context
+            );
+        }
+        return served;
+    }
     if served > trained {
         tracing::info!(
             "rope: one request may hold {wanted} tokens, past the {trained} the model was \
@@ -996,7 +1013,8 @@ mod tests {
                 max_request_context: most,
                 ..LoadOptions::new("model.gguf")
             };
-            served_context(&options, trained, file)
+            let file = file.then(|| ares_model::yarn::Yarn::new(4.0, 65_536));
+            served_context(&options, trained, file, true)
         };
         assert_eq!(served(None, None, false), trained);
         assert_eq!(served(Some(100_000), None, false), trained);
@@ -1004,7 +1022,11 @@ mod tests {
         assert_eq!(served(Some(400_000), None, false), 524_288);
         assert_eq!(served(Some(1 << 20), Some(trained), false), trained);
         assert_eq!(served(Some(1 << 20), Some(300_000), false), 524_288);
+        // A file's own scaling (4 times 65 536) keeps the file's context.
         assert_eq!(served(Some(1 << 20), None, true), trained);
+        // A model whose rotated layers are all windowed is never scaled at load.
+        let options = LoadOptions { context: Some(1 << 21), ..LoadOptions::new("model.gguf") };
+        assert_eq!(served_context(&options, trained, None, false), trained);
     }
 
     /// Memory of a model that another thread holds a moment after the runtime's last handle:

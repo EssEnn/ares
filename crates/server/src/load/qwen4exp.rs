@@ -300,7 +300,8 @@ impl Pipeline for MixtureLoad<'_> {
             model_context: super::served_context(
                 options,
                 config.n_ctx as u32,
-                config.attention.rope.yarn.is_some(),
+                config.attention.rope.yarn,
+                true,
             ),
             heap,
             lora: lora.clone(),
@@ -1923,7 +1924,9 @@ pub(super) fn outlook(
     let peers = peers && !vulkan;
     let config = mixture_config(gguf)?;
     let parallel = options.parallel.unwrap_or(DEFAULT_PARALLEL).min(MAX_ROWS);
-    let model_context = config.n_ctx as u32;
+    // The longest sequence, as the load serves it (YaRN past the trained context, #344).
+    let model_context =
+        super::served_context(options, config.n_ctx as u32, config.attention.rope.yarn, true);
     let memory: Vec<DeviceMemory> = devices
         .iter()
         .map(|device| {

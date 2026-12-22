@@ -532,8 +532,8 @@ pub const OPTIONS: &[Opt] = &[
         "--context",
         "<TOKENS>",
         "Tokens of sequence state held for all sequences together; one request holds at \
-         most this or the model's own context. A model with full attention holds them in VRAM; \
-         one whose attention has an indexer (the qwen4 models) keeps its K and V in RAM inside \
+         most this or the model's own context, past which YaRN scales its positions. A model \
+         with full attention holds them in VRAM; one whose attention has an indexer (the qwen4 models) keeps its K and V in RAM inside \
          --ram and its indexer's keys in VRAM. A context whose K and V take more RAM than the \
          default gives them loads with a warning that says what is left for the experts and \
          the prompt cache [default: the model's own context, as far as VRAM holds it, or the \

@@ -239,10 +239,11 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
             ))
         })?;
         // Past the trained context the positions are scaled by YaRN (#344).
+        // Every attention layer of a mixture rotates its positions over the whole context.
         let rope = &mut config.attention.rope;
-        let longest = crate::yarn::served_context(trained, rope.yarn.is_some(), context);
+        let longest = crate::yarn::served_context(trained, rope.yarn, true, context);
         let context = context.clamp(1, longest);
-        rope.yarn = crate::yarn::served(rope.yarn, context, trained);
+        rope.yarn = crate::yarn::served(rope.yarn, true, context, trained);
         if opts.part.cells != context {
             return choice("the cells of a sequence are the context of the model");
         }

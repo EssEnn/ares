@@ -293,7 +293,8 @@ impl<A: DenseArchitecture> Pipeline for DenseLoad<'_, A> {
         let served = super::served_context(
             options,
             config.n_ctx as u32,
-            config.attention.rope.yarn.is_some(),
+            config.attention.rope.yarn,
+            config.rotates_whole_context(),
         );
         let longest = context.min(served);
         let pages = plan::pool_pages(context, parallel);

@@ -194,7 +194,8 @@ impl<A: DenseArchitecture> Dense<A> {
     /// Reads the configuration of `gguf`, whose text `tokenizer` reads and
     /// writes (`Tokenizer::from_gguf` of the same file), and decides the
     /// placement. `context` is the longest sequence the model is served with
-    /// (at most the model's own context). Nothing is uploaded until the
+    /// (at most the model's own context, or what YaRN reaches past it,
+    /// `crate::yarn::served_context`). Nothing is uploaded until the
     /// runtime opens the parts.
     pub fn new(
         gguf: Gguf,
@@ -228,10 +229,11 @@ impl<A: DenseArchitecture> Dense<A> {
         })?;
         // Past the trained context the positions are scaled by YaRN (#344).
         let mut shape = shape;
+        let scalable = shape.rotates_whole_context();
         let rope = &mut shape.attention.rope;
-        let longest = crate::yarn::served_context(trained, rope.yarn.is_some(), context);
+        let longest = crate::yarn::served_context(trained, rope.yarn, scalable, context);
         let context = context.clamp(1, longest);
-        rope.yarn = crate::yarn::served(rope.yarn, context, trained);
+        rope.yarn = crate::yarn::served(rope.yarn, scalable, context, trained);
         let balance = (placement.split == Split::Tensor && placement.n_devices() > 1)
             .then(|| Balance::new(placement.n_devices()));
         let text = ModelText::new(name.into(), context, tokenizer, shape.n_embd as u32);

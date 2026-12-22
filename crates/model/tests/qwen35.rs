@@ -259,6 +259,22 @@ fn a_files_yarn_is_read_and_other_scalings_are_refused() {
     })
     .unwrap_err();
     assert!(e.to_string().contains("less than 1"), "{e}");
+    // A factor without a type is linear scaling to llama.cpp: refused by name, not run
+    // unscaled.
+    let e = config_with(|b| b.f32("qwen35.rope.scaling.factor", 4.0)).unwrap_err();
+    assert!(
+        e.to_string().contains("qwen35.rope.scaling.factor")
+            && e.to_string().contains("without rope.scaling.type"),
+        "{e}"
+    );
+    // llama.cpp reads the log multiplier for none of these architectures: unknown here too.
+    let e = config_with(|b| {
+        b.str("qwen35.rope.scaling.type", "yarn")
+            .f32("qwen35.rope.scaling.factor", 4.0)
+            .f32("qwen35.rope.scaling.yarn_log_multiplier", 0.1)
+    })
+    .unwrap_err();
+    assert!(matches!(e, Error::File(FileError::UnknownKey { .. })), "{e}");
 }
 
 /// The configuration of a file with `attention.recurrent_layers` as `recurrent` says (and
