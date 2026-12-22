@@ -297,7 +297,11 @@ impl Pipeline for MixtureLoad<'_> {
             bounds,
             own_rows,
             prompt_rows,
-            model_context: config.n_ctx as u32,
+            model_context: super::served_context(
+                options,
+                config.n_ctx as u32,
+                config.attention.rope.yarn.is_some(),
+            ),
             heap,
             lora: lora.clone(),
         };
@@ -311,7 +315,7 @@ impl Pipeline for MixtureLoad<'_> {
             planning.bounds = Some(bounds);
         }
         let (pages, near) = (context.pages, (context.near, context.far_copies, context.mtp_window));
-        let longest = context.tokens.min(config.n_ctx as u32);
+        let longest = context.tokens.min(planning.model_context);
         let (spread, max_rows, pass_rows) =
             planning.steps(longest, pages, near, context.spread.clone())?;
         let opts = planning.session(longest, pages, near, spread, max_rows, pass_rows);

@@ -134,6 +134,17 @@ impl Yarn {
         Ok(Some(yarn))
     }
 
+    /// The scaling a load gives a model trained to `trained` tokens, whose file
+    /// names none, when one sequence may hold `longest`: none up to the trained
+    /// length, and past it YaRN by the ratio rounded up to a power of two (a
+    /// million tokens over 262 144 trained: 4).
+    pub fn for_context(longest: u32, trained: u32) -> Option<Self> {
+        if trained == 0 || longest <= trained {
+            return None;
+        }
+        Some(Self::new(longest.div_ceil(trained).next_power_of_two() as f32, trained))
+    }
+
     /// The first and last pair over which the angles blend, for `dim` rotated
     /// values and the frequency base `freq_base` (`ggml_rope_yarn_corr_dims`).
     pub fn correction(&self, dim: usize, freq_base: f32) -> [f64; 2] {
@@ -192,6 +203,23 @@ impl Yarn {
             magnitude: self.magnitude() as f32,
         }
     }
+}
+
+/// The longest sequence a model whose file gives the context `trained` is served
+/// with, when one request may hold `wanted`: the file's own context when the
+/// file scales its positions itself or `wanted` fits in it, else that times
+/// the factor [`Yarn::for_context`] chooses.
+pub fn served_context(trained: u32, file_scales: bool, wanted: u32) -> u32 {
+    match Yarn::for_context(wanted, trained) {
+        Some(yarn) if !file_scales => trained.saturating_mul(yarn.factor as u32),
+        _ => trained,
+    }
+}
+
+/// The scaling a model is served with: the file's, else the one a load gives
+/// it when a sequence may hold `longest` ([`Yarn::for_context`]).
+pub fn served(file: Option<Yarn>, longest: u32, trained: u32) -> Option<Yarn> {
+    file.or_else(|| Yarn::for_context(longest, trained))
 }
 
 /// `(cos, sin)` of the unscaled angle `angle` of pair `i`, scaled by `yarn`
@@ -284,6 +312,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Past the trained context the factor is the ratio rounded up to a power of
+    /// two, and the served context that factor times the trained one; a file's
+    /// own scaling keeps the file's context.
+    #[test]
+    fn a_context_past_the_trained_one_takes_the_next_power_of_two() {
+        let trained = 262_144;
+        assert_eq!(Yarn::for_context(trained, trained), None);
+        assert_eq!(Yarn::for_context(1, trained), None);
+        for (longest, factor) in
+            [(trained + 1, 2.0), (524_288, 2.0), (524_289, 4.0), (1 << 20, 4.0)]
+        {
+            assert_eq!(Yarn::for_context(longest, trained), Some(Yarn::new(factor, trained)));
+            assert_eq!(served_context(trained, false, longest), trained * factor as u32);
+            assert_eq!(served_context(trained, true, longest), trained);
+        }
+        assert_eq!(served_context(trained, false, 100_000), trained);
+        let file = Yarn::new(8.0, 32_768);
+        assert_eq!(served(Some(file), 1 << 20, trained), Some(file));
+        assert_eq!(served(None, 1 << 20, trained), Some(Yarn::new(4.0, trained)));
+        assert_eq!(served(None, trained, trained), None);
     }
 
     /// The pairs of high frequency keep their angles, those of low frequency

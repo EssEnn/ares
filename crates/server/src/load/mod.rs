@@ -951,6 +951,25 @@ fn log_context(
     );
 }
 
+/// The longest sequence a model trained to `trained` tokens is served with: the file's own
+/// context, or, when one request may hold more (`--context`, within `--max-request-context`)
+/// and the file does not scale its positions itself (`file_scales`), that times YaRN's factor
+/// (#344, `ares_model::yarn`), which the load says.
+fn served_context(options: &LoadOptions, trained: u32, file_scales: bool) -> u32 {
+    let wanted =
+        options.context.unwrap_or(trained).min(options.max_request_context.unwrap_or(u32::MAX));
+    let served = ares_model::yarn::served_context(trained, file_scales, wanted);
+    if served > trained {
+        tracing::info!(
+            "rope: one request may hold {wanted} tokens, past the {trained} the model was \
+             trained for: its positions are scaled by YaRN, factor {}, up to {served} tokens \
+             (a --max-request-context of {trained} or less keeps them unscaled)",
+            served / trained
+        );
+    }
+    served
+}
+
 /// The load's last line of the context, for a model whose sequence state is all in VRAM.
 fn log_all_in_vram(context: u32) {
     tracing::info!("context: {context} tokens of sequence state, all of it in VRAM");
@@ -964,6 +983,29 @@ mod tests {
     use ares_runtime::DropLatch;
 
     use super::*;
+
+    /// YaRN by load (#344): a request that may hold more than the trained context, through
+    /// `--context` and within `--max-request-context`, raises the cap by the next power of two;
+    /// a pool shared by requests that each fit, or a file that scales itself, keeps it.
+    #[test]
+    fn a_request_past_the_trained_context_is_served_under_yarn() {
+        let trained = 262_144;
+        let served = |context: Option<u32>, most: Option<u32>, file: bool| {
+            let options = LoadOptions {
+                context,
+                max_request_context: most,
+                ..LoadOptions::new("model.gguf")
+            };
+            served_context(&options, trained, file)
+        };
+        assert_eq!(served(None, None, false), trained);
+        assert_eq!(served(Some(100_000), None, false), trained);
+        assert_eq!(served(Some(1 << 20), None, false), 1 << 20);
+        assert_eq!(served(Some(400_000), None, false), 524_288);
+        assert_eq!(served(Some(1 << 20), Some(trained), false), trained);
+        assert_eq!(served(Some(1 << 20), Some(300_000), false), 524_288);
+        assert_eq!(served(Some(1 << 20), None, true), trained);
+    }
 
     /// Memory of a model that another thread holds a moment after the runtime's last handle:
     /// set to freed by its drop, before its latch says it is gone.

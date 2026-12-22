@@ -126,6 +126,26 @@ On Flash-Next the CPU computes the experts that are missing on the card. Its fas
 the types of the Flash-Next files Ares was tested with. Experts in other types take a slower path
 on the CPU.
 
+## Past the trained context
+
+A model is trained to a context of its own: 262 144 tokens for Qwen3.8 27B and Qwen4 35B-A3B.
+Past it the model has never seen the positions, so Ares scales them with YaRN, as llama.cpp and
+vLLM do:
+
+- A file that carries llama.cpp's `rope.scaling` keys is run with the scaling they name; one of
+  another kind than `yarn` is refused.
+- Otherwise YaRN turns on when one request may hold more than the model's own context: when
+  `--context` names more, and `--max-request-context` does not hold a request to the model's own
+  context or less. The factor is the ratio rounded up to a power of two (`--context 1048576` over
+  262 144: 4), and a request may then hold up to the factor times the model's own context. The
+  load says so in a line that starts with `rope:`.
+- YaRN changes every position a little, also the short ones. A context shared by requests that
+  each stay within the model's own context needs none: `--max-request-context 262144` keeps it
+  off.
+
+The scaling is part of what the prompt cache on SSD keeps its pages under: pages written under
+another one are not read.
+
 ## K and V formats
 
 `--kv` sets how K and V are stored, for both architectures.
