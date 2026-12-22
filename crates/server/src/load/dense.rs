@@ -291,12 +291,10 @@ impl<A: DenseArchitecture> Pipeline for DenseLoad<'_, A> {
             let (context, why) = plan.context(options, &config, site, &known, &footprint, fit)?;
             (context, why, Near::all())
         };
-        let served = super::served_context(
-            options,
-            config.n_ctx as u32,
-            config.attention.rope.yarn,
-            config.rotates_whole_context(),
-        );
+        let (trained, file) = (config.n_ctx as u32, config.attention.rope.yarn);
+        let scalable = config.rotates_whole_context();
+        let served = super::served_context(options, trained, file, scalable);
+        super::log_rope(options, trained, file, scalable, served);
         let longest = context.min(served);
         let pages = plan::pool_pages(context, parallel);
         log_split(&held, split, why_split, &spread, why_shares);

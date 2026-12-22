@@ -585,8 +585,9 @@ norm's gate.
   are divided by the factor, those of high frequency kept, a ramp blends the pairs between, and
   cosine and sine take a magnitude. The CPU references and the devices take the same arithmetic
   from `crates/model/src/yarn.rs`, a port of ggml's. A file's `rope.scaling.*` keys set it; else
-  a load turns it on when one request may hold more than the trained context (the factor rounded
-  up to a power of two, `yarn::served_context`), and the SSD cache's fingerprint names it. Muse
+  a load turns it on only when `--max-request-context` lets one request hold more than the
+  trained context, never by `--context` alone (the factor rounded up to a power of two,
+  `yarn::served_context`), and the SSD cache's fingerprint names it. Muse
   Glimmer, whose rotated layers are all windowed, has none; the DFlash drafter keeps its own
   positions unscaled, which can only cost acceptance, never a token.
 - **A step record**, uploaded once per step, tells the kernels each row's sequence and state slot,

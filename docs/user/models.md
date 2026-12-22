@@ -134,14 +134,15 @@ seen the positions, so Ares scales them with YaRN, as llama.cpp and vLLM do:
 
 - A file that carries llama.cpp's `rope.scaling` keys is run with the scaling they name; one of
   another kind than `yarn` is refused.
-- Otherwise YaRN turns on when one request may hold more than the model's own context: when
-  `--context` names more, and `--max-request-context` does not hold a request to the model's own
-  context or less. The factor is the ratio rounded up to a power of two (`--context 1048576` over
-  262 144: 4), and a request may then hold up to the factor times the model's own context. The
-  load says so in a line that starts with `rope:`.
-- YaRN changes every position a little, also the short ones. A context shared by requests that
-  each stay within the model's own context needs none: `--max-request-context 262144` keeps it
-  off.
+- Otherwise YaRN turns on only when `--max-request-context` lets one request hold more than the
+  model's own context, up to `--context`. The factor is the ratio rounded up to a power of two
+  (`--context 1048576 --max-request-context 1048576` over 262 144: 4), and a request may then hold
+  up to the factor times the model's own context. The load warns of it in a line that starts with
+  `rope:`.
+- `--context` alone never turns it on: it is the context of all sequences together, so
+  `--context 524288 --parallel 4` answers as it would without YaRN, with at most the model's own
+  context a request. The load's log says that `--max-request-context` would raise it.
+- YaRN changes every position a little, also the short ones.
 
 The scaling is part of what the prompt cache on SSD keeps its pages under: pages written under
 another one are not read.
