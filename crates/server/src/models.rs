@@ -1179,9 +1179,11 @@ impl Models {
     }
 
     /// [`Models::acquire`] for a caller that holds `held` and keeps them while
-    /// it waits: `None` when the load of `name` waits for room that one of
-    /// `held` is to give, which it gives only once the caller lets it go. The
-    /// caller then lets its leases go and takes the models one at a time (#387).
+    /// it waits: `None` when the load of `name` finds no room and one of `held`
+    /// is to give way, to this load or to another's. A model gives way only
+    /// once the caller lets it go, and while it has not, no other busy model
+    /// gives way: the wait would not end. The caller then lets its leases go
+    /// and takes the models one at a time (#387).
     pub async fn acquire_beside(
         &self,
         name: &str,
