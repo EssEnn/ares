@@ -3495,6 +3495,30 @@ fn a_store_in_the_pool_tells_its_slot_classes_its_steps_and_its_hot_set() {
     drop(b);
 }
 
+/// The part of the hot set that VRAM does not hold is counted in RAM by the bytes of the
+/// region a slot takes, as the worth the store tells the pool is: the tier gives pieces up
+/// rounded to whole pages, and a floor counted in strides fell short of the slots it was to
+/// keep where the stride is no multiple of a page (a scratch file read through the page
+/// cache, or blocks of 512 bytes).
+#[test]
+fn the_hot_set_in_ram_counts_a_slot_by_the_bytes_of_the_region_it_takes() {
+    use ares_runtime::expert_store::{ExpertPool, Place};
+    let pool = ExpertPool::new();
+    // RAM in pieces of 2 slots: a piece is a page or more, more than two strides.
+    let mut rig = rig_in_pieces(4, 12, Some((2, 3 * 12 / 2)), |c| c.rebalance_every = 0);
+    let room = rig.store.ram_slot_room(0);
+    // Every layer picks nine experts as often, three a step: its hot set is five of them, one
+    // more than its 4 slots in VRAM hold.
+    let triples: [&[u32]; 3] = [&[0, 1, 2], &[3, 4, 5], &[6, 7, 8]];
+    for step in 0..63 {
+        let picks = triples[step % 3];
+        rig.step(&[picks, picks, picks]);
+    }
+    let a = pool.join("spilled", rig.store.slot_classes(&[3]));
+    rig.store.join_pool(a.clone(), vec![3]);
+    assert_eq!(a.floor(Place::Ram), LAYERS as u64 * room);
+}
+
 /// An expert beyond the range the store checks (a float weight beyond f16) keeps its copy in
 /// RAM where VRAM holds it too: a wide step gives it to the CPU's share, which reads it from
 /// RAM (#166). The reads of the fill pass through RAM and leave such copies; a copy of an

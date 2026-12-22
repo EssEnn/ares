@@ -154,11 +154,10 @@ impl<D: SlotDevice> ExpertStore<D> {
         )
     }
 
-    /// The bytes of the region a RAM slot of `layer` takes ([`Layout::slot_room`]): what the
-    /// tier gives up with it, the stride and its share of the page its piece is rounded to.
-    ///
-    /// [`Layout::slot_room`]: super::elastic::Layout::slot_room
-    fn ram_slot_room(&self, layer: usize) -> u64 {
+    /// The bytes of the region a RAM slot of `layer` takes: what the tier gives up with it,
+    /// the stride and its share of the page its piece is rounded to
+    /// ([`StorePlan::ram_slot_room`](super::StorePlan::ram_slot_room)).
+    pub fn ram_slot_room(&self, layer: usize) -> u64 {
         self.pieces.layout.slot_room(self.ram.pool_of[layer])
     }
 
