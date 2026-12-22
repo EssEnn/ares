@@ -128,9 +128,9 @@ on the CPU.
 
 ## Past the trained context
 
-A model is trained to a context of its own: 262 144 tokens for Qwen3.8 27B and Qwen4 35B-A3B.
-Past it the model has never seen the positions, so Ares scales them with YaRN, as llama.cpp and
-vLLM do:
+A model is trained to a context of its own: 262 144 tokens for Qwen3.8 27B and Flash-Next. Qwen4
+35B-A3B's files say 1 048 576, so Ares serves it unscaled up to that. Past it the model has never
+seen the positions, so Ares scales them with YaRN, as llama.cpp and vLLM do:
 
 - A file that carries llama.cpp's `rope.scaling` keys is run with the scaling they name; one of
   another kind than `yarn` is refused.
