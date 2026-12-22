@@ -1588,3 +1588,34 @@ async fn a_wait_ends_when_a_held_model_is_to_give_way_to_another_load() {
     drop(c);
     assert_eq!(w.machine.log(), ["load a", "load c", "unload a", "load x"]);
 }
+
+/// A batch that runs one model at a time takes last a model that is to give
+/// way to a load another client waits for: taken first, it would be unloaded
+/// for that load and loaded again for the batch, and the batch's next model
+/// would unload it once more.
+#[tokio::test]
+async fn a_decision_batch_one_model_at_a_time_takes_a_model_that_gives_way_last() {
+    let ini = "[a]\nmodel = /a.gguf\ncontext = 8\n[b]\nmodel = /b.gguf\ncontext = 8\n";
+    let w = world(ini, &[10]);
+    *w.machine.deciding.lock().unwrap() = true;
+    let app = router_over(w.models.clone(), Config::default());
+    let question = serde_json::json!({"q": {"type": "noul"}});
+    let body = serde_json::json!({"requests": [
+        {"model": "a", "questions": question},
+        {"model": "b", "questions": question},
+    ]})
+    .to_string();
+    let weights = w.machine.latch("a");
+    let batch = tokio::spawn(async move { json(post(&app, "/v1/systemone", &body).await).await });
+    w.until_logged("load a").await;
+    // Another client asks for b while a loads: a is to give way to it.
+    let models = w.models.clone();
+    let other = tokio::spawn(async move { models.acquire("b").await.map(|b| b.id().to_owned()) });
+    eventually("b to be in line", || w.is("b", "loading")).await;
+    weights.open();
+    let (status, value) = within("the batch", batch).await.unwrap();
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["results"].as_array().unwrap().len(), 2, "{value}");
+    assert_eq!(within("the other client", other).await.unwrap().unwrap(), "b");
+    assert_eq!(w.machine.log(), ["load a", "unload a", "load b", "unload b", "load a"]);
+}

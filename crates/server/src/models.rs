@@ -1201,6 +1201,22 @@ impl Models {
         Ok(state.entries[index].preset.id.clone())
     }
 
+    /// Whether the model `name` is loaded and is to be unloaded once its
+    /// requests end: asked to, or to make room for a load that someone still
+    /// waits for. A load that nobody waits for any more is taken back at the
+    /// manager's next turn, and the model it gave way to stays.
+    pub fn gives_way(&self, name: &str) -> bool {
+        let state = self.shared.lock();
+        let Ok(index) = self.shared.resolve_request(&state, name) else { return false };
+        let entry = &state.entries[index];
+        let wanted = |taker: usize| {
+            let taker = &state.entries[taker];
+            taker.waiters > 0 || taker.asked
+        };
+        entry.phase == Phase::Loaded
+            && (entry.unload_asked || entry.gives_way_to.is_some_and(wanted))
+    }
+
     /// The model `name` if it is loaded now, as [`Models::acquire`] names
     /// it; nothing is loaded for this, and the hold is not a use of the
     /// model: reading its statistics or properties does not postpone its
