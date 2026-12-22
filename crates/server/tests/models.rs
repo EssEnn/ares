@@ -1562,3 +1562,29 @@ async fn a_decision_batch_that_names_one_model_twice_holds_it_once() {
     w.until("a", "unloaded").await;
     assert_eq!(w.machine.log(), ["load a", "unload a"]);
 }
+
+/// A held model that is to give way to another client's load ends the wait
+/// too: while it has not gone, no other busy model gives way, and the load the
+/// caller waits for finds no room behind it. Once the caller lets it go, the
+/// other client's load comes first.
+#[tokio::test]
+async fn a_wait_ends_when_a_held_model_is_to_give_way_to_another_load() {
+    let ini = "[a]\nmodel = /a.gguf\ncontext = 8\n[b]\nmodel = /b.gguf\ncontext = 8\n\
+               [c]\nmodel = /c.gguf\ncontext = 8\n[x]\nmodel = /x.gguf\ncontext = 8\n";
+    let w = world(ini, &[16]);
+    // a was used before c: of the two busy models, a gives way.
+    let a = within("a", w.models.acquire("a")).await.unwrap();
+    w.clock.advance(1);
+    let c = within("c", w.models.acquire("c")).await.unwrap();
+    let other = w.request("x");
+    eventually("x to wait for room", || {
+        w.status("x").1.is_some_and(|why| why.starts_with("waiting for room"))
+    })
+    .await;
+    let waited = within("the wait for b", w.models.acquire_beside("b", &[&a])).await;
+    assert!(waited.unwrap().is_none());
+    drop(a);
+    assert_eq!(within("x", other).await.unwrap().unwrap().id(), "x");
+    drop(c);
+    assert_eq!(w.machine.log(), ["load a", "load c", "unload a", "load x"]);
+}
