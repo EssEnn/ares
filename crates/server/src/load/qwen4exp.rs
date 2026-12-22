@@ -1433,9 +1433,10 @@ impl<B: MixtureGpu> Planning<'_, B> {
         }
         let mut choice = worth::near_pages(&devices, most);
         // The copies of far blocks, where every device keeps them: weighed at the longest
-        // sequence the context names with the near pages chosen without them, which they only
-        // shorten. With them a near page spares only the reads they miss.
-        let longest = self.options.context.unwrap_or(self.model_context);
+        // sequence, the context or less where one request holds less than the pool, with the
+        // near pages chosen without them, which they only shorten. With them a near page spares
+        // only the reads they miss.
+        let longest = self.options.context.unwrap_or(self.model_context).min(self.longest_request);
         let far = copies
             .iter()
             .zip(&devices)
