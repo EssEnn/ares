@@ -2639,6 +2639,58 @@ mod tests {
         assert!(!one_device_for_ram_tier(&devices, &[true, false]), "devices were named");
     }
 
+    /// A mixture file with YaRN keys of its own (#344) keeps its own context as the context a
+    /// load gives when `--context` names none, as the dense pipeline does: the scaling's reach
+    /// bounds one sequence, not the pool (review of #475).
+    #[test]
+    fn a_files_own_yarn_does_not_raise_the_default_context() {
+        use ares_model::qwen4exp::synthetic::{Shape, Synthetic, Types};
+        // At sizes the kernels take, as the server's tests of the mixture make it.
+        let small = Shape::small();
+        let trained = small.n_ctx;
+        let shape = Shape {
+            n_embd: 256,
+            mixer_rank: 32,
+            n_head: 8,
+            n_head_kv: 2,
+            head_dim: 128,
+            rope_dim: 64,
+            rope_sections: [11, 11, 10, 0],
+            rope_scaling: Some((4.0, trained)),
+            indexer_heads: 3,
+            indexer_dim: 128,
+            n_k_heads: 2,
+            n_v_heads: 4,
+            state_size: 128,
+            n_expert: 48,
+            n_expert_used: 3,
+            expert_ff: 64,
+            shared_ff: 64,
+            ngram: None,
+            ..small
+        };
+        let model = Synthetic { shape, seed: 1, types: Types::Shipped, lazy_type: None };
+        let dir = std::env::temp_dir().join(format!("ares-yarn-outlook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("model.gguf");
+        model.write(&path).unwrap();
+        let gguf = Gguf::open(&path).unwrap();
+        let card = DeviceFacts {
+            ordinal: 0,
+            room: 16 << 30,
+            multiprocessors: 80,
+            bandwidth: 7e11,
+            rate_measured: false,
+            total: 16 << 30,
+            others: None,
+            largest_buffer: u64::MAX,
+        };
+        let options = LoadOptions::new(path.to_str().unwrap());
+        let found = outlook(&gguf, &options, &[card], false, 0, Backend::Cuda);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(found.unwrap().context, trained as u32);
+    }
+
     /// `--ubatch-size` above the device default is the width of the micro-batches of a prompt
     /// read alone, which `--batch-size` bounds, and never below the parts' own rows (#409).
     #[test]
