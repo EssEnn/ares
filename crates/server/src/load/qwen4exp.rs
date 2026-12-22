@@ -288,6 +288,11 @@ impl Pipeline for MixtureLoad<'_> {
         let bounds = shares_bounds(options, config.n_layer, devices.len())?;
         // On Vulkan the page-locked memory stays under the devices' host heap (#346).
         let heap = HeapCap::of_held(&held);
+        // The longest sequence, as the load serves it (YaRN past the trained context, #344);
+        // the default context stays the file's own, as in the dense pipeline.
+        let (trained, file) = (config.n_ctx as u32, config.attention.rope.yarn);
+        let longest_request = super::served_context(options, trained, file, true);
+        super::log_rope(options, trained, file, true, longest_request);
         let mut planning = Planning::<D::Gpu> {
             options,
             site,
@@ -297,12 +302,8 @@ impl Pipeline for MixtureLoad<'_> {
             bounds,
             own_rows,
             prompt_rows,
-            model_context: super::served_context(
-                options,
-                config.n_ctx as u32,
-                config.attention.rope.yarn,
-                true,
-            ),
+            model_context: config.n_ctx as u32,
+            longest_request,
             heap,
             lora: lora.clone(),
         };
@@ -316,7 +317,7 @@ impl Pipeline for MixtureLoad<'_> {
             planning.bounds = Some(bounds);
         }
         let (pages, near) = (context.pages, (context.near, context.far_copies, context.mtp_window));
-        let longest = context.tokens.min(planning.model_context);
+        let longest = context.tokens.min(planning.longest_request);
         let (spread, max_rows, pass_rows) =
             planning.steps(longest, pages, near, context.spread.clone())?;
         let opts = planning.session(longest, pages, near, spread, max_rows, pass_rows);
@@ -961,7 +962,10 @@ struct Planning<'a, B: MixtureGpu> {
     /// layer, or in a step on lent VRAM where it does not: the own rows, or what
     /// `--ubatch-size` asks above them (#409).
     prompt_rows: u32,
+    /// The file's own context: the context when `--context` names none.
     model_context: u32,
+    /// The most one sequence holds: the file's context, or what YaRN reaches (#344).
+    longest_request: u32,
     /// The cap of the devices' host heap on page-locked memory (Vulkan; `None` on CUDA).
     heap: Option<HeapCap>,
 }
@@ -992,7 +996,7 @@ impl<B: MixtureGpu> Planning<'_, B> {
                 logit_rows: asked.logit_rows(),
                 window_rows: asked.window_rows(),
                 max_slots: asked.parallel,
-                cells: context.min(self.model_context),
+                cells: context.min(self.longest_request),
                 pool_pages: pages,
                 near_pages: near,
                 far_copies,
@@ -1924,9 +1928,11 @@ pub(super) fn outlook(
     let peers = peers && !vulkan;
     let config = mixture_config(gguf)?;
     let parallel = options.parallel.unwrap_or(DEFAULT_PARALLEL).min(MAX_ROWS);
-    // The longest sequence, as the load serves it (YaRN past the trained context, #344).
-    let model_context =
-        super::served_context(options, config.n_ctx as u32, config.attention.rope.yarn, true);
+    let model_context = config.n_ctx as u32;
+    // The longest sequence, as the load serves it (YaRN past the trained context, #344), without
+    // the load's lines: an outlook estimates and says nothing of the rotation.
+    let longest_request =
+        super::served_context(options, model_context, config.attention.rope.yarn, true);
     let memory: Vec<DeviceMemory> = devices
         .iter()
         .map(|device| {
@@ -2024,7 +2030,7 @@ pub(super) fn outlook(
     let kv_ram = ram.map_or(0, |ram| ram.bytes(all));
     let near = 1.min(all);
     let opts = Options {
-        cells: context.context().min(model_context),
+        cells: context.context().min(longest_request),
         pool_pages: all,
         near_pages: (near < all).then_some(near),
         ..base
