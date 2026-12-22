@@ -595,7 +595,11 @@ fn the_ram_tier_goes_by_the_experts_vram_does_not_hold() {
     // when it is worth less than the coldest; nothing is said while the cache is worth nothing.
     let device = HostSlots::new(&plan.device_pools(0), LAYERS, EXPERTS);
     let region = HostRegion::unpinned(plan.ram_bytes(), plan.block());
-    let (len, stride) = (plan.ram_bytes() as u64, plan.ram_slot_bytes(0));
+    // A slot counts the bytes of the region it takes. Where the stride is no multiple of a
+    // page (a scratch file on tmpfs is read through the page cache, in no blocks), a piece of
+    // two slots takes a whole page: a reach in strides was met by one piece, and the flat
+    // layer kept six slots.
+    let (len, room) = (plan.ram_bytes() as u64, plan.ram_slot_room(0));
     let mut store = ExpertStore::new(plan, map, reader, vec![device], region).unwrap();
     assert_eq!(store.ram_reach(1e-30), None, "no heat yet");
     for layer in 0..LAYERS {
@@ -604,11 +608,11 @@ fn the_ram_tier_goes_by_the_experts_vram_does_not_hold() {
     assert_eq!(store.ram_reach(0.0), None);
     assert_eq!(store.ram_reach(1e-30), Some(len), "every slot is worth more");
     let all_cut = store.ram_reach(1.0).unwrap();
-    assert_eq!(len - all_cut, 6 * stride, "down to the floors of 2 a layer: {ram:?}");
+    assert_eq!(len - all_cut, 6 * room, "down to the floors of 2 a layer: {ram:?}");
     // A RAM slot of the flat layer spares a step its expert's picks (2 of 16 a step) times a
-    // read from the drive (the store's guess of 3 ms until one was timed), per byte of the
-    // slot; layers 0 and 1 are at their floors.
-    let flat = 2.0 / 16.0 * 3e-3 / stride as f64;
+    // read from the drive (the store's guess of 3 ms until one was timed), per byte the slot
+    // takes; layers 0 and 1 are at their floors.
+    let flat = 2.0 / 16.0 * 3e-3 / room as f64;
     assert_eq!(store.ram_reach(flat * 0.9), Some(len));
     assert_eq!(store.ram_reach(flat * 1.1), Some(all_cut));
 
