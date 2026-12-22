@@ -233,10 +233,18 @@ async fn truncate(parsed: &mut Parsed, lease: &Lease) -> Result<(), ApiError> {
         Prompt::Chat { messages, .. } => starts(messages).len(),
         Prompt::Text(_) => return Ok(()),
     };
-    if turns < 2 || fits(generate::count_prompt(lease, parsed.request.clone()).await?) {
+    if turns < 2 {
         return Ok(());
     }
-    let (mut search, mut trying) = DropSearch::start(turns);
+    let whole = generate::count_prompt(lease, parsed.request.clone()).await?;
+    if fits(whole) {
+        return Ok(());
+    }
+    // The turns that would fit if every turn took as many tokens as the others: where the
+    // search starts. A conversation just past the context is settled in a few counts.
+    let guess = turns as u64 * u64::from(card.context_length) / u64::from(whole.max(1));
+    let guess = usize::try_from(guess).unwrap_or(turns);
+    let (mut search, mut trying) = DropSearch::start(turns, guess);
     let dropped = loop {
         let kept = kept_turns(&parsed.request.prompt, trying);
         let fits = fits(generate::count_of(lease, id.clone(), kept).await?);
@@ -257,22 +265,26 @@ async fn truncate(parsed: &mut Parsed, lease: &Lease) -> Result<(), ApiError> {
 /// fit, between 1 and all but the last; the conversation as a whole is known
 /// not to fit. The fewer turns a try drops, the more its count reads.
 ///
-/// It starts from the end, where little is read: the last turn alone, then
-/// twice as many turns kept each time until they do not fit, then halving
-/// between the two. So no count reads much more than what fits, however long
-/// the conversation is. A search that halved over all the turns read half the
-/// conversation and more in its first counts (#399).
+/// It starts where the whole prompt's count says the answer should be: the
+/// turns that would fit if every turn were of a size. From there it steps
+/// toward the answer, twice as far each time, until a try goes the other way,
+/// then halves between the two. A conversation just past the context is
+/// settled in a few counts, and a long one of which little fits starts near
+/// its end, so its counts read little more than what fits (#399). With no
+/// guess (one turn kept), it is a search from the end: the last turn alone,
+/// then twice as many turns kept each time.
 #[derive(Debug)]
 struct DropSearch {
     turns: usize,
     /// The turns the try drops.
     trying: usize,
-    /// The fewest dropped that is known to fit.
+    /// The fewest dropped that is known to fit (`turns`: none is known to).
     fit: usize,
-    /// The most dropped that is known not to fit (none is known not to).
+    /// The most dropped that is known not to fit (0: the whole conversation).
     over: usize,
-    /// The turns the last try kept, while the kept part still doubles.
-    growing: Option<usize>,
+    /// While every try has gone the same way: whether they fit (none yet at
+    /// the start), and how far the next try steps.
+    gallop: Option<(Option<bool>, usize)>,
 }
 
 /// What a [`DropSearch`] wants next.
@@ -285,38 +297,43 @@ enum Next {
 }
 
 impl DropSearch {
-    /// The search over `turns` turns (at least 2), and the turns its first try drops.
-    fn start(turns: usize) -> (Self, usize) {
-        let last = turns - 1;
-        (Self { turns, trying: last, fit: turns, over: 0, growing: Some(1) }, last)
+    /// The search over `turns` turns (at least 2) that starts by keeping `kept` of them, and
+    /// the turns its first try drops.
+    fn start(turns: usize, kept: usize) -> (Self, usize) {
+        let first = turns - kept.clamp(1, turns - 1);
+        (Self { turns, trying: first, fit: turns, over: 0, gallop: Some((None, 1)) }, first)
     }
 
     /// Takes whether the try fits, and says what comes next.
     fn tried(&mut self, fits: bool) -> Next {
         if fits {
             self.fit = self.trying;
-        } else if self.fit == self.turns {
-            // The last turn alone does not fit.
-            return Next::Done(None);
         } else {
             self.over = self.trying;
-            self.growing = None;
         }
-        if let Some(kept) = self.growing {
-            let kept = (kept * 2).min(self.turns);
-            if kept < self.turns {
-                self.growing = Some(kept);
-                self.trying = self.turns - kept;
-                return Next::Try(self.trying);
+        if let Some((way, step)) = self.gallop {
+            let next = match fits {
+                // Fewer turns dropped, while that may still fit.
+                true => self.trying.checked_sub(step).filter(|&next| next > self.over),
+                // More turns dropped, up to the last turn alone.
+                false => Some((self.trying + step).min(self.turns - 1))
+                    .filter(|&next| next > self.trying),
+            };
+            match next {
+                Some(next) if way.is_none_or(|way| way == fits) => {
+                    self.gallop = Some((Some(fits), step * 2));
+                    self.trying = next;
+                    return Next::Try(next);
+                }
+                _ => self.gallop = None,
             }
-            // All turns kept is known not to fit.
-            self.growing = None;
         }
         if self.over + 1 < self.fit {
             self.trying = self.over + (self.fit - self.over) / 2;
             return Next::Try(self.trying);
         }
-        Next::Done(Some(self.fit))
+        // `fit` is still `turns` when the last turn alone does not fit.
+        Next::Done((self.fit < self.turns).then_some(self.fit))
     }
 }
 

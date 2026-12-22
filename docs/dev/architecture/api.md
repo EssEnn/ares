@@ -833,11 +833,12 @@ Only this API's members are read: the chat route's sampler fields (`top_k`, `min
   a user message and what follows up to the next (answer, calls, results, so no result loses its
   call). The leading system messages and the last turn stay; a conversation that does not fit with
   its last turn alone gets the error. The whole prompt is counted once; when it does not fit, the
-  number of turns is found from the end: the last turn alone, then twice as many turns kept each
-  time until they do not fit, then by halving between the two (`responses::DropSearch`). Each
-  try counts only the turns it keeps, and copies only those, so no count reads much more than what
-  fits, however long the conversation (#399). The cut parts the prompt from a cached one at its
-  first turn.
+  search for the number of turns starts at the turns that would fit if all were of a size (the
+  context over the whole count), steps from there twice as far each time until a try goes the
+  other way, then halves between the two (`responses::DropSearch`). A conversation just past the
+  context, as an agent's is at each turn, takes a few counts; one of which little fits starts near
+  its end. Each try counts only the turns it keeps, and copies only those (#399). The cut parts
+  the prompt from a cached one at its first turn.
 - **The usage.** `input_tokens` is the whole prompt, `input_tokens_details.cached_tokens` the part
   from the prefix cache, `output_tokens` what was generated, and
   `output_tokens_details.reasoning_tokens` the thinking. The response has the chat route's `timings`
