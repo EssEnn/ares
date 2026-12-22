@@ -30,6 +30,7 @@ use ares_core::units::Bytes;
 use ares_cuda::CacheFormat;
 use ares_gguf::Gguf;
 use ares_gpu::GpuDevice;
+use ares_model::mixture::PartReport;
 use ares_model::mixture::placement::layer_bounds;
 use ares_model::qwen3vl::Projector;
 use ares_model::qwen4exp::device::{
@@ -490,7 +491,7 @@ impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
     ) -> Result<Loaded, LoadError> {
         let (context, longest) = (&self.context, self.longest);
         log_expert_costs(model);
-        log_taken(model, &self.config, &self.held, self.options.ram)?;
+        log_taken(model, &self.config, &self.held, self.parallel, self.options.ram)?;
         match context.near {
             Some(near) => tracing::info!(
                 "context: {} tokens of sequence state; K and V in page-locked RAM as the \
@@ -2252,6 +2253,39 @@ fn log_steps_taken<B: MixtureGpu>(
     }
 }
 
+/// The line of what device `device` took (`taken`, `free` left) by its part's report, for
+/// `parallel` sequences: `state_bytes` is the state of all of them, as a dense model's line
+/// has it (a mixture's state is all recurrent).
+fn log_device_loaded(device: u32, report: &PartReport, parallel: u32, taken: u64, free: u64) {
+    tracing::info!(
+        event = "device_loaded",
+        device,
+        weight_bytes = report.weights,
+        upload_ms = u64::try_from(report.upload.as_millis()).unwrap_or(u64::MAX),
+        expert_slots = report.n_slots,
+        expert_slot_bytes = report.slots,
+        state_bytes = report.state_per_slot * u64::from(parallel),
+        taken_bytes = taken,
+        free_bytes = free,
+        "device {} ({}): {:?} of layers {:?}, dense weights {} in {:.1} s, {} slots for experts \
+         in {}, recurrent state {} per sequence, K and V {} per 1000 tokens, step buffers {}; \
+         taken {}, free {}",
+        device,
+        report.device,
+        report.role,
+        report.layers,
+        Bytes(report.weights),
+        report.upload.as_secs_f64(),
+        report.n_slots,
+        Bytes(report.slots),
+        Bytes(report.state_per_slot),
+        Bytes(report.kv_per_1000),
+        Bytes(report.scratch),
+        Bytes(taken),
+        Bytes(free),
+    );
+}
+
 /// What each device took, by the parts' reports and the device's own, the
 /// slots of experts and the MTP block; starts the threads that log, while
 /// the model is served, what its reads and its MTP block do.
@@ -2259,37 +2293,14 @@ fn log_taken<B: MixtureGpu>(
     model: &Arc<Qwen4Exp<B>>,
     config: &Config,
     held: &[Held],
+    parallel: u32,
     asked_ram: Option<u64>,
 ) -> Result<(), LoadError> {
     for (h, report) in held.iter().zip(model.reports()) {
         let free = h.device.mem_info()?.free;
-        crate::progress::took(h.device.ordinal(), h.free.saturating_sub(free));
-        tracing::info!(
-            event = "device_loaded",
-            device = h.device.ordinal(),
-            weight_bytes = report.weights,
-            upload_ms = u64::try_from(report.upload.as_millis()).unwrap_or(u64::MAX),
-            expert_slots = report.n_slots,
-            expert_slot_bytes = report.slots,
-            taken_bytes = h.free.saturating_sub(free),
-            free_bytes = free,
-            "device {} ({}): {:?} of layers {:?}, dense weights {} in {:.1} s, {} slots for \
-             experts in {}, recurrent state {} per sequence, K and V {} per 1000 tokens, step \
-             buffers {}; taken {}, free {}",
-            h.device.ordinal(),
-            report.device,
-            report.role,
-            report.layers,
-            Bytes(report.weights),
-            report.upload.as_secs_f64(),
-            report.n_slots,
-            Bytes(report.slots),
-            Bytes(report.state_per_slot),
-            Bytes(report.kv_per_1000),
-            Bytes(report.scratch),
-            Bytes(h.free.saturating_sub(free)),
-            Bytes(free),
-        );
+        let taken = h.free.saturating_sub(free);
+        crate::progress::took(h.device.ordinal(), taken);
+        log_device_loaded(h.device.ordinal(), &report, parallel, taken, free);
         if !report.layer_slots.is_empty() {
             // The split the store planned (`Tier::plan`: by the usage profile's heat, value per
             // byte where a pool's slots cost the same upload), not the plan's model of it.
@@ -2637,6 +2648,47 @@ mod tests {
         assert!(!one_device_for_ram_tier(&split, &[true, false]), "a split was asked for");
         let devices = LoadOptions { devices: Some(vec![0, 1]), ..options };
         assert!(!one_device_for_ram_tier(&devices, &[true, false]), "devices were named");
+    }
+
+    /// A program that reads the JSON log takes a mixture's recurrent state from a field, as a
+    /// dense model's line has it: the state of all sequences (#310).
+    #[test]
+    fn a_mixtures_device_line_has_the_state_of_all_sequences_as_a_field() {
+        const MIB: u64 = 1 << 20;
+        let report = PartReport {
+            index: 0,
+            device: "a card".into(),
+            role: ares_model::mixture::Role::Whole,
+            layers: 0..40,
+            weights: 2048 * MIB,
+            slots: 8192 * MIB,
+            n_slots: 3280,
+            layer_slots: Vec::new(),
+            state_per_slot: 63 * MIB,
+            kv_per_1000: MIB,
+            keys_per_1000: 0,
+            scratch: 800 * MIB,
+            reserved: 0,
+            upload: std::time::Duration::from_millis(988),
+            full_rate: false,
+            paths: Vec::new(),
+            experts: Vec::new(),
+            mixer_reads: Vec::new(),
+            ledger: Vec::new(),
+            tower_attention: None,
+        };
+        let lines =
+            crate::load::json_lines(|| log_device_loaded(0, &report, 4, 13_000 * MIB, 1_200 * MIB));
+        let [line] = lines.as_slice() else { panic!("{lines:?}") };
+        let fields = &line["fields"];
+        assert_eq!(fields["event"], "device_loaded");
+        assert_eq!(fields["device"], 0);
+        assert_eq!(fields["state_bytes"], 4 * 63 * MIB);
+        assert_eq!(fields["expert_slots"], 3280);
+        assert_eq!(fields["taken_bytes"], 13_000 * MIB);
+        // The text says the state of one sequence, as it did.
+        let message = fields["message"].as_str().unwrap();
+        assert!(message.contains("recurrent state 63.0 MiB per sequence"), "{message}");
     }
 
     /// `--ubatch-size` above the device default is the width of the micro-batches of a prompt
