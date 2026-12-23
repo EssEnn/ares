@@ -47,6 +47,7 @@ the release's notes.
 - A greedy reply is the same plain and streamed when drafts are verified as trees (#494)
 - Within one start, a mixture's greedy reply repeats when the GPUs compute every expert of a step: the routed experts add up in fixed point (#494)
 - A PDF that breaks the parser is refused with a 400, and the server stays up (#494)
+- `n` completions hold one copy of a large prompt and its tools, not `n` (#461)
 
 ### Other
 
