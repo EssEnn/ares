@@ -957,8 +957,8 @@ fn shares_text(shares: &[f64]) -> String {
 
 /// The plan's line of the context: `context` tokens (`why`) in `pages` pages
 /// for `parallel` sequences, of which a request holds at most `longest`, or
-/// what `--max-request-context` allows where that is less: the engine refuses
-/// a request past it.
+/// what `--max-request-context` allows where that is less, as the engine holds
+/// a request to it.
 fn log_context(
     options: &LoadOptions,
     context: u32,
