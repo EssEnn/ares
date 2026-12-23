@@ -116,11 +116,18 @@ error that names it.
 
 ## What the binary is
 
-`ares --version` prints `ares_server::BUILD_INFO`: `ares <version> (<commit>, <date>)`. The first
-log line and `build_info` of `/props` say the same. `build.rs` takes the commit from
-`git rev-parse --short HEAD` at the top of a checkout, else from `ARES_BUILD_COMMIT` (for a
-`git archive` snapshot), else `unknown`. The date is the UTC day of the build, or
-`SOURCE_DATE_EPOCH`. The script runs again when HEAD moves, not on every edit.
+`ares --version` prints `ares_server::BUILD_INFO`: `ares v0.1.0 (<commit>, <date>)` for a
+release, `ares <commit> (<date>)` for any other build. The first log line and `build_info` of
+`/props` say the same. A release is a commit that carries the tag `v<version>` of the version in
+`Cargo.toml` (the release workflow sets both); a tag of another name or version does not name
+the build. `build.rs` takes the commit from
+`git rev-parse --short HEAD` at the top of a checkout. In a tree `git archive` wrote (GitHub's
+source archive of a release is one), it reads the commit and the tag from
+`crates/server/build/archive.txt`, which git fills in (`export-subst` in the `.gitattributes`
+beside it). Any other tree takes the commit from `ARES_BUILD_COMMIT`, else `unknown`. The date is
+the UTC day of the build, or `SOURCE_DATE_EPOCH`. The script runs again when HEAD moves or a tag
+is made, not on every edit; `crates/server/build/describe.rs` holds the calls of git and the
+reading of `archive.txt`, with their tests.
 
 ## Who may use the server
 
@@ -448,14 +455,26 @@ middle of a stream, a stop), `replay/tests.rs`, and `real_webui.rs` on the synth
 - The chat reader (`openai::request::content`) puts the file's text where the part stands, with a
   header naming the file, a closing line, and a blank line on either side.
 - A PDF is recognised by its media type or first bytes, never by name, and read by `lopdf` (MIT)
-  in the request's thread: the text of each page as its text operators give it, pages separated
-  by a blank line. A PDF has at most 4096 pages, its extracted text at most 4 MiB, and its page
-  content and font streams decompress to at most 16 MiB together (measuring and extracting a page
-  included). All PDFs of one request together give at most 16 MiB of text and decompress at most
-  64 MiB; each object or cross-reference stream may inflate to at most 16 MiB while loading.
+  in a process of its own: the text of each page as its text operators give it, pages separated
+  by a blank line. The server starts its own image (`/proc/self/exe`) with `ARES_READ_PDF` set to
+  what the request's PDFs used of their budget, writes the PDF to its standard input and reads
+  the text and the new budget from its standard output (`documents::serve_reader`). The release
+  build ends a process on a panic (`panic = "abort"`), so a panic in the parser could not be
+  caught in the server's own (#378): in the reader it ends that process alone. The reader may take
+  8 GiB of address space (`RLIMIT_AS`) and 60 seconds; a reader that dies, overflows its stack,
+  runs out of memory or is stopped refuses the PDF with the request's 400, and the server logs
+  what the reader said on its standard error. A reader that dies leaves no core dump: it sets its
+  core size to 0 and makes itself not dumpable (`PR_SET_DUMPABLE`), so the kernel hands its crash
+  to no core handler and `coredumpctl list` shows no crash of `ares` for a bad PDF (with the core
+  size alone, systemd-coredump still logs one each time). Starting the reader takes some tens of
+  milliseconds beside the parse (35 ms for `ares --version` of a debug build).
+- A PDF has at most 4096 pages, its extracted text at most 4 MiB, and its page content and font
+  streams decompress to at most 16 MiB together (measuring and extracting a page included). All
+  PDFs of one request together give at most 16 MiB of text and decompress at most 64 MiB; each
+  object or cross-reference stream may inflate to at most 16 MiB while loading.
 - Refused by name: a PDF with a password, one that does not parse, one without a text layer (no
-  character recognition), one past the page or text bound, a parser panic (caught), a document
-  at a URL or by file id.
+  character recognition), one past the page or text bound, one the reader failed on or took too
+  long for, a document at a URL or by file id.
 
 ## Several models
 
