@@ -312,8 +312,9 @@ With `--log-format json` the figures are fields beside the text, and a line that
 supervisor reads has an `event` field (under `fields`, where `tracing`'s JSON puts them):
 `load_plan` (split, devices), `load_context` (tokens, pages, the most a request holds, sequences),
 `load_formats` (K, V and a mixture's indexer keys), `load_ram` (the limit and what it is taken by:
-step buffers, the embedding table, the image tower, what is left and for what, a checkpoint, the
-floor, the buffers in transit to SSD), `load_estimate` (a mixture's estimate per device: weights,
+step buffers, the embedding table, the image tower, the buffers in transit to SSD, and what is left
+and for what; beside these, the bytes of one checkpoint and the prompt cache's floor, which lies
+within what is left), `load_estimate` (a mixture's estimate per device: weights,
 state, K and V per 1000 tokens, step buffers, expert slots, the experts it owns, what a plan may
 take), `device_loaded` (bytes of weights and of the state of all sequences, a dense model's K and V,
 a mixture's expert slots, taken and free, upload time), `load_phase` and `load_phase_done` (`phase`:

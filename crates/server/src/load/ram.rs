@@ -505,15 +505,15 @@ mod tests {
     /// (#310).
     #[test]
     fn the_plans_line_of_the_ram_has_its_figures_as_fields() {
-        let plan = Budget { table: 128 * MIB, ..budget(16 * GIB, 2 * GIB) };
+        let plan = Budget { table: 128 * MIB, tower: 96 * MIB, ..budget(16 * GIB, 2 * GIB) };
         let lines = crate::load::json_lines(|| plan.log());
         let [line] = lines.as_slice() else { panic!("{lines:?}") };
         let fields = &line["fields"];
         assert_eq!(fields["event"], "load_ram");
         assert_eq!(fields["ram_bytes"], 16 * GIB + 512 * MIB);
-        assert_eq!(fields["step_buffer_bytes"], 2 * GIB - 128 * MIB);
+        assert_eq!(fields["step_buffer_bytes"], 2 * GIB - (128 + 96) * MIB);
         assert_eq!(fields["table_bytes"], 128 * MIB);
-        assert_eq!(fields["tower_bytes"], 0);
+        assert_eq!(fields["tower_bytes"], 96 * MIB);
         assert_eq!(fields["rest_bytes"], 14 * GIB);
         assert_eq!(fields["rest_for"], "experts");
         assert_eq!(fields["checkpoint_bytes"], 64 * MIB);

@@ -31,7 +31,7 @@ use ares_cuda::CacheFormat;
 use ares_gguf::Gguf;
 use ares_gpu::GpuDevice;
 use ares_model::mixture::PartReport;
-use ares_model::mixture::placement::{READ_ROUNDS, layer_bounds};
+use ares_model::mixture::placement::{DevicePlan, READ_ROUNDS, layer_bounds};
 use ares_model::qwen4exp::device::{
     DeviceMemory, MixtureGpu, ModelOptions, MtpWindow, OpenError, Options, Placement, PruneSetup,
     Qwen4Exp, RoleMemory, Spread, TensorChoice, away_bytes, batch_rows, drafter_bytes, memory_of,
@@ -330,29 +330,8 @@ impl Pipeline for MixtureLoad<'_> {
         log_context(options, context.tokens, &context.why, pages, longest, parallel);
         log_drafting(&asked, draft_held.as_ref());
         for ((plan, h), per_page) in placement.devices.iter().zip(&held).zip(&page_bytes) {
-            tracing::info!(
-                event = "load_estimate",
-                device = h.device.ordinal(),
-                weight_bytes = plan.weights,
-                state_bytes = plan.state,
-                kv_bytes_per_1000_tokens = per_page * 1000 / u64::from(CELLS_PER_PAGE),
-                step_bytes = plan.step,
-                expert_slot_bytes = plan.slots,
-                expert_bytes = plan.experts,
-                room_bytes = h.room,
-                "estimate, device {}: dense weights {}, recurrent state {}, K and V {} per 1000 \
-                 tokens, step buffers {}; room for expert slots {}, {:.1} % of the {} of experts it \
-                 owns; of the {} a plan may take",
-                h.device.ordinal(),
-                Bytes(plan.weights),
-                Bytes(plan.state),
-                Bytes(per_page * 1000 / u64::from(CELLS_PER_PAGE)),
-                Bytes(plan.step),
-                Bytes(plan.slots),
-                100.0 * plan.slot_share(),
-                Bytes(plan.experts),
-                Bytes(h.room),
-            );
+            let kv_per_1000 = per_page * 1000 / u64::from(CELLS_PER_PAGE);
+            log_estimate(h.device.ordinal(), plan, kv_per_1000, h.room);
         }
 
         // The model, built for the plan.
@@ -2241,6 +2220,33 @@ fn mixer_reads_choice(
     ))
 }
 
+/// The plan's line of what one device takes, of the `room` a plan may take there, with K and V of
+/// `kv_per_1000` bytes for 1000 tokens.
+fn log_estimate(device: u32, plan: &DevicePlan, kv_per_1000: u64, room: u64) {
+    tracing::info!(
+        event = "load_estimate",
+        device,
+        weight_bytes = plan.weights,
+        state_bytes = plan.state,
+        kv_bytes_per_1000_tokens = kv_per_1000,
+        step_bytes = plan.step,
+        expert_slot_bytes = plan.slots,
+        expert_bytes = plan.experts,
+        room_bytes = room,
+        "estimate, device {device}: dense weights {}, recurrent state {}, K and V {} per 1000 \
+         tokens, step buffers {}; room for expert slots {}, {:.1} % of the {} of experts it owns; \
+         of the {} a plan may take",
+        Bytes(plan.weights),
+        Bytes(plan.state),
+        Bytes(kv_per_1000),
+        Bytes(plan.step),
+        Bytes(plan.slots),
+        100.0 * plan.slot_share(),
+        Bytes(plan.experts),
+        Bytes(room),
+    );
+}
+
 /// The plan's line of the formats of K and V and of the drafters.
 fn log_drafting(asked: &Asked, draft: Option<&Held>) {
     let window = asked.window;
@@ -2750,11 +2756,69 @@ mod tests {
         assert_eq!(fields["event"], "device_loaded");
         assert_eq!(fields["device"], 0);
         assert_eq!(fields["state_bytes"], 4 * 63 * MIB);
+        assert_eq!(fields["weight_bytes"], 2048 * MIB);
+        assert_eq!(fields["upload_ms"], 988);
         assert_eq!(fields["expert_slots"], 3280);
+        assert_eq!(fields["expert_slot_bytes"], 8192 * MIB);
         assert_eq!(fields["taken_bytes"], 13_000 * MIB);
+        assert_eq!(fields["free_bytes"], 1_200 * MIB);
         // The text says the state of one sequence, as it did.
         let message = fields["message"].as_str().unwrap();
         assert!(message.contains("recurrent state 63.0 MiB per sequence"), "{message}");
+    }
+
+    /// A mixture's estimate and formats have each figure under its own name (#310): no two here are
+    /// the same, so one in another's place shows.
+    #[test]
+    fn a_mixtures_estimate_and_formats_have_their_figures_as_fields() {
+        const MIB: u64 = 1 << 20;
+        let plan = DevicePlan {
+            layers: 0..40,
+            head: true,
+            weights: 2400 * MIB,
+            state: 252 * MIB,
+            pools: 700 * MIB,
+            step: 802 * MIB,
+            slots: 8192 * MIB,
+            experts: 32_768 * MIB,
+        };
+        let lines = crate::load::json_lines(|| log_estimate(1, &plan, 7 * MIB, 13_445 * MIB));
+        let [line] = lines.as_slice() else { panic!("{lines:?}") };
+        let fields = &line["fields"];
+        assert_eq!(fields["event"], "load_estimate");
+        assert_eq!(fields["device"], 1);
+        assert_eq!(fields["weight_bytes"], 2400 * MIB);
+        assert_eq!(fields["state_bytes"], 252 * MIB);
+        assert_eq!(fields["kv_bytes_per_1000_tokens"], 7 * MIB);
+        assert_eq!(fields["step_bytes"], 802 * MIB);
+        assert_eq!(fields["expert_slot_bytes"], 8192 * MIB);
+        assert_eq!(fields["expert_bytes"], 32_768 * MIB);
+        assert_eq!(fields["room_bytes"], 13_445 * MIB);
+        assert_eq!(
+            fields["message"],
+            "estimate, device 1: dense weights 2.34 GiB, recurrent state 252.0 MiB, K and V 7.0 \
+             MiB per 1000 tokens, step buffers 802.0 MiB; room for expert slots 8.00 GiB, 25.0 % \
+             of the 32.00 GiB of experts it owns; of the 13.13 GiB a plan may take"
+        );
+
+        let asked = Asked {
+            kv: (CacheFormat::Q8, CacheFormat::Q5),
+            parallel: 4,
+            window: 8,
+            mtp: None,
+            dflash: None,
+            drafter_bytes: 0,
+            vocabulary: None,
+            prune: None,
+            projector: None,
+        };
+        let lines = crate::load::json_lines(|| log_drafting(&asked, None));
+        let [line] = lines.as_slice() else { panic!("{lines:?}") };
+        let fields = &line["fields"];
+        assert_eq!(fields["event"], "load_formats");
+        assert_eq!(fields["k_format"], "q8");
+        assert_eq!(fields["v_format"], "q5");
+        assert_eq!(fields["indexer_key_format"], "f16");
     }
 
     /// #363: the start log says how fast each device read a stream mixer and by how much the

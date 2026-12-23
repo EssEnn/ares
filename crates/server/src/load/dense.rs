@@ -1761,6 +1761,33 @@ mod tests {
         }
     }
 
+    /// The formats of K and V are fields of a dense model's line too (#310), each its own.
+    #[test]
+    fn the_line_of_the_formats_has_them_as_fields() {
+        let asked = Asked {
+            kv: (CacheFormat::Q8, CacheFormat::Q5),
+            parallel: 1,
+            window: 1,
+            mtp: false,
+            mtp_file: None,
+            dflash: None,
+            promised: false,
+            vocabulary: None,
+            projector: None,
+            block_unbuilt: false,
+        };
+        let placement =
+            Placement { split: ares_runtime::Split::Single, devices: Vec::new(), draft: None };
+        let options = LoadOptions::new("model.gguf");
+        let lines = crate::load::json_lines(|| log_drafting(&options, &asked, &[], &placement));
+        let [line] = lines.as_slice() else { panic!("{lines:?}") };
+        let fields = &line["fields"];
+        assert_eq!(fields["event"], "load_formats");
+        assert_eq!(fields["k_format"], "q8");
+        assert_eq!(fields["v_format"], "q5");
+        assert!(fields.get("indexer_key_format").is_none(), "{fields}");
+    }
+
     #[test]
     fn the_ring_line_says_per_sequence_and_for_all_of_them() {
         let q8 = (CacheFormat::Q8, CacheFormat::Q8);

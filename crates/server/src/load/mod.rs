@@ -956,7 +956,9 @@ fn shares_text(shares: &[f64]) -> String {
 }
 
 /// The plan's line of the context: `context` tokens (`why`) in `pages` pages
-/// for `parallel` sequences, of which a request holds at most `longest`.
+/// for `parallel` sequences, of which a request holds at most `longest`, or
+/// what `--max-request-context` allows where that is less: the engine refuses
+/// a request past it.
 fn log_context(
     options: &LoadOptions,
     context: u32,
@@ -965,6 +967,7 @@ fn log_context(
     longest: u32,
     parallel: u32,
 ) {
+    let longest = options.max_request_context.map_or(longest, |most| longest.min(most));
     tracing::info!(
         event = "load_context",
         context_tokens = context,
@@ -1193,6 +1196,18 @@ mod tests {
         // The text stays as it was.
         let message = fields["message"].as_str().unwrap();
         assert!(message.starts_with("plan: context of 262144 tokens"), "{message}");
+        // `--max-request-context` below what a sequence holds is the most a request holds, as the
+        // engine and `/v1/models` have it; one above it changes nothing.
+        for (bound, most) in [(100_000, 100_000), (200_000, 131_072)] {
+            let options =
+                LoadOptions { max_request_context: Some(bound), ..LoadOptions::new("model.gguf") };
+            let lines = json_lines(|| log_context(&options, 262_144, "as asked", 1024, 131_072, 2));
+            let fields = &lines[0]["fields"];
+            assert_eq!(fields["request_max_tokens"], most);
+            let message = fields["message"].as_str().unwrap();
+            let said = format!("a request holds at most {most} tokens");
+            assert!(message.contains(&said), "{message}");
+        }
     }
 
     /// `--help-json` lists these names and the loader dispatches through the same table, so an
