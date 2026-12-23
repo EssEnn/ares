@@ -63,7 +63,7 @@ pub use dflash::{
     DFLASH_HEAD_DIM, DFLASH_MAX_BLOCK, DFLASH_MAX_RANK, DFLASH_MAX_TOP_K, DflashKernels,
     DflashSelect, DflashSeq, DflashTreeNode, Ring, Selector,
 };
-pub use driver::{LIBRARY_ENV, devices_lost, driver_version};
+pub use driver::{DRIVER_NEEDED, LIBRARY_ENV, devices_lost, driver_version};
 pub use error::{Error, Result};
 pub use escape::Escape;
 pub use experts::{
@@ -80,7 +80,7 @@ pub use kernels::{
 };
 pub use layers::{
     AttentionShape, CommitSet, EmbedRows, KeptRows, LayerKernels, NormKind, OutputGate,
-    RecurrentShape, RopeParams, Segment, StateFormat, StepDims, StepRecord,
+    RecurrentShape, RopeParams, RopeYarn, Segment, StateFormat, StepDims, StepRecord,
 };
 pub use layers::{
     DELTA_CHUNK_MIN_ROWS, DELTA_CHUNK_ROWS, DELTA_CHUNK_STRIPES, DeltaPath, chunk_stripe,

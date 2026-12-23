@@ -30,8 +30,7 @@ use ares_core::units::Bytes;
 use ares_cuda::CacheFormat;
 use ares_gguf::Gguf;
 use ares_gpu::GpuDevice;
-use ares_model::mixture::placement::layer_bounds;
-use ares_model::qwen3vl::Projector;
+use ares_model::mixture::placement::{READ_ROUNDS, layer_bounds};
 use ares_model::qwen4exp::device::{
     DeviceMemory, MixtureGpu, ModelOptions, MtpWindow, OpenError, Options, Placement, PruneSetup,
     Qwen4Exp, RoleMemory, Spread, TensorChoice, away_bytes, batch_rows, drafter_bytes, memory_of,
@@ -39,6 +38,7 @@ use ares_model::qwen4exp::device::{
     reads_layer_by_layer, slot_floors, step_rows, step_rows_for, tier_want, window_price,
 };
 use ares_model::qwen4exp::{Config, MtpWeights};
+use ares_model::vision::Projector;
 use ares_runtime::expert_store::{ExpertNeighbours, ExpertProfile};
 use ares_runtime::worth::{self, ExpertPrices};
 use ares_runtime::{Model, Runtime};
@@ -95,11 +95,13 @@ const DRAFT_WINDOW: u32 = 4;
 /// each device, before the context is decided.
 const TRIAL_CONTEXT: u32 = 8192;
 
-/// The bytes a load reads of the model's file at random places, where the tier of experts cannot
-/// hold what it wants, to price an expert read from the drive for the near pages of K and V
-/// (`ares_runtime::worth::ExpertPrices::drive`): 32 reads of 1 MiB from four threads, about 10 ms on an NVMe drive and
-/// 0.2 s on a slow one.
+/// The bytes a load reads of the model's file at random places in a round, where the tier of
+/// experts cannot hold what it wants, to price an expert read from the drive for the near pages
+/// of K and V (`ares_runtime::worth::ExpertPrices::drive`): 32 reads of 1 MiB from four
+/// threads, some tens of milliseconds on an NVMe drive and 0.2 s on a slow one. The fastest of
+/// [`NEAR_DRIVE_ROUNDS`] rounds counts (`selfcheck::drive::random_rate`).
 const NEAR_DRIVE_READ: u64 = 32 << 20;
+const NEAR_DRIVE_ROUNDS: u32 = 3;
 
 /// The rows of the micro-batches a prompt read alone runs in (#409): `asked` (the own rows, or
 /// what `--ubatch-size` asks above them), never more than `--batch-size` `batch` where it is
@@ -211,13 +213,6 @@ impl Pipeline for MixtureLoad<'_> {
         debug_assert_eq!(held.len(), devices.len());
         let (draft, draft_held) = if draft { (devices.pop(), held.pop()) } else { (None, None) };
         let parallel = asked.parallel;
-        if !<D::Gpu as MixtureGpu>::DFLASH && asked.dflash.is_some() {
-            return Err(refuse(format!(
-                "--drafters dflash: a mixture's DFlash drafter is not built on {} yet; load it \
-                 with --drafters mtp or none",
-                <D::Gpu as ares_gpu::Gpu>::NAME
-            )));
-        }
         // How the devices share every layer is measured at load, and the state of
         // a sequence is laid out by it: the prompt cache on SSD keeps state that
         // another load reads only with the same split. With `--cache` the split
@@ -288,6 +283,11 @@ impl Pipeline for MixtureLoad<'_> {
         let bounds = shares_bounds(options, config.n_layer, devices.len())?;
         // On Vulkan the page-locked memory stays under the devices' host heap (#346).
         let heap = HeapCap::of_held(&held);
+        // The longest sequence, as the load serves it (YaRN past the trained context, #344);
+        // the default context stays the file's own, as in the dense pipeline.
+        let (trained, file) = (config.n_ctx as u32, config.attention.rope.yarn);
+        let longest_request = super::served_context(options, trained, file, true);
+        super::log_rope(options, trained, file, true, longest_request);
         let mut planning = Planning::<D::Gpu> {
             options,
             site,
@@ -298,6 +298,7 @@ impl Pipeline for MixtureLoad<'_> {
             own_rows,
             prompt_rows,
             model_context: config.n_ctx as u32,
+            longest_request,
             heap,
             lora: lora.clone(),
         };
@@ -311,7 +312,7 @@ impl Pipeline for MixtureLoad<'_> {
             planning.bounds = Some(bounds);
         }
         let (pages, near) = (context.pages, (context.near, context.far_copies, context.mtp_window));
-        let longest = context.tokens.min(config.n_ctx as u32);
+        let longest = context.tokens.min(planning.longest_request);
         let (spread, max_rows, pass_rows) =
             planning.steps(longest, pages, near, context.spread.clone())?;
         let opts = planning.session(longest, pages, near, spread, max_rows, pass_rows);
@@ -956,7 +957,10 @@ struct Planning<'a, B: MixtureGpu> {
     /// layer, or in a step on lent VRAM where it does not: the own rows, or what
     /// `--ubatch-size` asks above them (#409).
     prompt_rows: u32,
+    /// The file's own context: the context when `--context` names none.
     model_context: u32,
+    /// The most one sequence holds: the file's context, or what YaRN reaches (#344).
+    longest_request: u32,
     /// The cap of the devices' host heap on page-locked memory (Vulkan; `None` on CUDA).
     heap: Option<HeapCap>,
 }
@@ -987,7 +991,7 @@ impl<B: MixtureGpu> Planning<'_, B> {
                 logit_rows: asked.logit_rows(),
                 window_rows: asked.window_rows(),
                 max_slots: asked.parallel,
-                cells: context.min(self.model_context),
+                cells: context.min(self.longest_request),
                 pool_pages: pages,
                 near_pages: near,
                 far_copies,
@@ -1326,21 +1330,30 @@ impl<B: MixtureGpu> Planning<'_, B> {
         let most = plan::near_room(slots, floors, parts, wanted, share);
         // The experts no tier holds are read from the drive when a step picks them: what such
         // a read takes, from the model's file as the self-check reads it at random places.
-        let drive = (held < 1.0)
-            .then(|| crate::selfcheck::drive::random_rate(&self.options.model, NEAR_DRIVE_READ));
+        let drive = (held < 1.0).then(|| {
+            crate::selfcheck::drive::random_rate(
+                &self.options.model,
+                NEAR_DRIVE_READ,
+                NEAR_DRIVE_ROUNDS,
+            )
+        });
         let (drive_rate, drive_said) = match drive {
             None => {
                 (None, "the tier of experts holds all it wants: a miss is an upload".to_owned())
             }
-            Some(Ok((direct, rate))) => (
-                Some(rate.bytes_per_second),
+            Some(Ok(rate)) => (
+                Some(rate.fastest.bytes_per_second),
                 format!(
                     "the tier of experts holds {:.0} % of what it wants, the rest is read from \
-                     the drive at {}/s (measured at random places{}, {} ms)",
+                     the drive at {}/s (the fastest of {} rounds of {} at random places{}, {} \
+                     ms; the slowest {}/s)",
                     held * 100.0,
-                    Bytes(rate.bytes_per_second as u64),
-                    if direct { "" } else { " through the page cache" },
-                    (rate.seconds * 1e3).round()
+                    Bytes(rate.fastest.bytes_per_second as u64),
+                    rate.rounds,
+                    Bytes(NEAR_DRIVE_READ),
+                    if rate.direct { "" } else { " through the page cache" },
+                    (rate.fastest.seconds * 1e3).round(),
+                    Bytes(rate.slowest as u64),
                 ),
             ),
             Some(Err(e)) => (
@@ -1424,9 +1437,10 @@ impl<B: MixtureGpu> Planning<'_, B> {
         }
         let mut choice = worth::near_pages(&devices, most);
         // The copies of far blocks, where every device keeps them: weighed at the longest
-        // sequence the context names with the near pages chosen without them, which they only
-        // shorten. With them a near page spares only the reads they miss.
-        let longest = self.options.context.unwrap_or(self.model_context);
+        // sequence, the context or less where one request holds less than the pool, with the
+        // near pages chosen without them, which they only shorten. With them a near page spares
+        // only the reads they miss.
+        let longest = self.options.context.unwrap_or(self.model_context).min(self.longest_request);
         let far = copies
             .iter()
             .zip(&devices)
@@ -1920,6 +1934,10 @@ pub(super) fn outlook(
     let config = mixture_config(gguf)?;
     let parallel = options.parallel.unwrap_or(DEFAULT_PARALLEL).min(MAX_ROWS);
     let model_context = config.n_ctx as u32;
+    // The longest sequence, as the load serves it (YaRN past the trained context, #344), without
+    // the load's lines: an outlook estimates and says nothing of the rotation.
+    let longest_request =
+        super::served_context(options, model_context, config.attention.rope.yarn, true);
     let memory: Vec<DeviceMemory> = devices
         .iter()
         .map(|device| {
@@ -2017,7 +2035,7 @@ pub(super) fn outlook(
     let kv_ram = ram.map_or(0, |ram| ram.bytes(all));
     let near = 1.min(all);
     let opts = Options {
-        cells: context.context().min(model_context),
+        cells: context.context().min(longest_request),
         pool_pages: all,
         near_pages: (near < all).then_some(near),
         ..base
@@ -2163,6 +2181,54 @@ fn log_split(held: &[Held], placement: &Placement, why_split: &str) {
             ),
         }
     );
+    if let Some(tensor) = &placement.tensor {
+        let devices: Vec<u32> = held.iter().map(|h| h.device.ordinal()).collect();
+        let share = tensor.choice.core_share;
+        if let Some(line) = mixer_reads_choice(&tensor.reads, tensor.mixer, &devices, share) {
+            tracing::info!("plan: {line}");
+        }
+    }
+}
+
+/// What the load measured of the devices that share every layer and what it chose by it: the
+/// time of a read of a stream mixer on each (`devices`: their ordinals), the mixer (`mixer`,
+/// an index into both) and by how much it is the fastest, or how much slower it is where it
+/// was given, and the mixer's share of the recurrent heads (`core_share`), which follows the
+/// times. `None` where nothing was measured.
+fn mixer_reads_choice(
+    reads: &[std::time::Duration],
+    mixer: usize,
+    devices: &[u32],
+    core_share: f64,
+) -> Option<String> {
+    if reads.len() != devices.len() || mixer >= reads.len() {
+        return None;
+    }
+    let us = |d: usize| reads[d].as_secs_f64() * 1e6;
+    let times =
+        join((0..reads.len()).map(|d| format!("device {} {:.1} us", devices[d], us(d))), ", ");
+    let others = (0..reads.len()).filter(|d| *d != mixer);
+    let next = others.min_by(|a, b| reads[*a].cmp(&reads[*b]))?;
+    let margin = |slow: usize, fast: usize| format!("{:.1} us", us(slow) - us(fast));
+    let choice = if reads[mixer] <= reads[next] {
+        format!("device {} mixes, the fastest by {}", devices[mixer], margin(next, mixer))
+    } else {
+        format!(
+            "device {} mixes as given, {} slower than device {}",
+            devices[mixer],
+            margin(mixer, next),
+            devices[next]
+        )
+    };
+    let heads = if core_share < 1.0 {
+        format!(" and computes {:.0} % of every layer's recurrent heads", 100.0 * core_share)
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "a read of a stream mixer at load, the fastest of {READ_ROUNDS} rounds: {times}; \
+         {choice}{heads}"
+    ))
 }
 
 /// The plan's line of the formats of K and V and of the drafters.
@@ -2624,6 +2690,88 @@ mod tests {
         assert!(!one_device_for_ram_tier(&split, &[true, false]), "a split was asked for");
         let devices = LoadOptions { devices: Some(vec![0, 1]), ..options };
         assert!(!one_device_for_ram_tier(&devices, &[true, false]), "devices were named");
+    }
+
+    /// #363: the start log says how fast each device read a stream mixer and by how much the
+    /// mixer won, so a start that mixed on the slower card shows why.
+    #[test]
+    fn the_log_names_the_mixers_read_times_and_its_margin() {
+        let us = |us: u64| std::time::Duration::from_nanos(us * 100);
+        let reads = [us(248), us(391)];
+        assert_eq!(
+            mixer_reads_choice(&reads, 0, &[0, 1], 1.0).as_deref(),
+            Some(
+                "a read of a stream mixer at load, the fastest of 9 rounds: device 0 24.8 us, \
+                 device 1 39.1 us; device 0 mixes, the fastest by 14.3 us"
+            )
+        );
+        assert_eq!(
+            mixer_reads_choice(&reads, 1, &[0, 1], 0.4).as_deref(),
+            Some(
+                "a read of a stream mixer at load, the fastest of 9 rounds: device 0 24.8 us, \
+                 device 1 39.1 us; device 1 mixes as given, 14.3 us slower than device 0 and \
+                 computes 40 % of every layer's recurrent heads"
+            )
+        );
+        // Three devices: the margin is to the next fastest.
+        let three = [us(300), us(250), us(260)];
+        let line = mixer_reads_choice(&three, 1, &[2, 0, 1], 1.0).unwrap();
+        assert!(line.ends_with("device 0 mixes, the fastest by 1.0 us"), "{line}");
+        // Nothing measured (a plan by numbers), or reads that are not one a device.
+        assert_eq!(mixer_reads_choice(&[], 0, &[0, 1], 1.0), None);
+        assert_eq!(mixer_reads_choice(&reads, 0, &[0], 1.0), None);
+    }
+
+    /// A mixture file with YaRN keys of its own (#344) keeps its own context as the context a
+    /// load gives when `--context` names none, as the dense pipeline does: the scaling's reach
+    /// bounds one sequence, not the pool (review of #475).
+    #[test]
+    fn a_files_own_yarn_does_not_raise_the_default_context() {
+        use ares_model::qwen4exp::synthetic::{Shape, Synthetic, Types};
+        // At sizes the kernels take, as the server's tests of the mixture make it.
+        let small = Shape::small();
+        let trained = small.n_ctx;
+        let shape = Shape {
+            n_embd: 256,
+            mixer_rank: 32,
+            n_head: 8,
+            n_head_kv: 2,
+            head_dim: 128,
+            rope_dim: 64,
+            rope_sections: [11, 11, 10, 0],
+            rope_scaling: Some((4.0, trained)),
+            indexer_heads: 3,
+            indexer_dim: 128,
+            n_k_heads: 2,
+            n_v_heads: 4,
+            state_size: 128,
+            n_expert: 48,
+            n_expert_used: 3,
+            expert_ff: 64,
+            shared_ff: 64,
+            ngram: None,
+            ..small
+        };
+        let model = Synthetic { shape, seed: 1, types: Types::Shipped, lazy_type: None };
+        let dir = std::env::temp_dir().join(format!("ares-yarn-outlook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("model.gguf");
+        model.write(&path).unwrap();
+        let gguf = Gguf::open(&path).unwrap();
+        let card = DeviceFacts {
+            ordinal: 0,
+            room: 16 << 30,
+            multiprocessors: 80,
+            bandwidth: 7e11,
+            rate_measured: false,
+            total: 16 << 30,
+            others: None,
+            largest_buffer: u64::MAX,
+        };
+        let options = LoadOptions::new(path.to_str().unwrap());
+        let found = outlook(&gguf, &options, &[card], false, 0, Backend::Cuda);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(found.unwrap().context, trained as u32);
     }
 
     /// `--ubatch-size` above the device default is the width of the micro-batches of a prompt
