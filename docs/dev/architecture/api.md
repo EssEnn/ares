@@ -711,13 +711,15 @@ model is known, because a trigger counts prompt tokens.
   by default, or `tool_uses`), except the last `keep.value` calls (3) and the tools in
   `exclude_tools`. `clear_tool_inputs` sets their arguments to `{}`. It does nothing when it would
   remove fewer than `clear_at_least` tokens. Anthropic does not publish its placeholder; this one
-  is Ares' own.
+  is Ares' own. It may be given once.
 - The response lists what changed the prompt in `context_management.applied_edits`
   (`cleared_thinking_turns` or `cleared_tool_uses`, and `cleared_input_tokens`), in the message
   and a stream's last `message_delta`; an empty list when nothing did; no member without edits.
   `/v1/messages/count_tokens` adds `context_management.original_input_tokens`.
 - The counts come from rendering and tokenizing before and after an edit that changes the prompt
-  (no device). A cleared result mid-conversation parts the prompt from the cached one there, as at
+  (no device); a count copies only the prompt, and the prompt is copied to be put back only for
+  `clear_at_least`. Finding what to clear takes one pass over the conversation, not one for each
+  call (#398). A cleared result mid-conversation parts the prompt from the cached one there, as at
   Anthropic; checkpoints at message boundaries limit the cost to the rows after it.
 
 **Claude Code.** Every request of Claude Code 2.1.301 has `context_management` with
