@@ -28,7 +28,10 @@ A route of another API calls these and writes the pieces in its own format.
   [Speculation](speculation.md#the-text-with-drafts-is-the-text-without)).
 - **Prefix cache.** Always on. `usage.prompt_tokens_details.cached_tokens` says how much of the
   prompt came from the cache (as OpenAI writes it).
-- **`n` completions** are `n` requests that read the prompt once.
+- **`n` completions** are `n` requests that read the prompt once. Each copy of the request lives
+  only until the engine has its tokens, the last completion takes the request itself, and the
+  splitters of their tool calls share one map of the tools' schemas: a large prompt or a large set
+  of tools is not held `n` times, nor while the replies run.
 - **Probabilities** of the tokens come back streamed or not ([Sampling](sampling.md#probabilities)).
 - **Structured output.** `grammar`, `json_schema` and `response_format` on chat and completions; a
   model that thinks is free while it thinks.
