@@ -596,7 +596,8 @@ everything from there to the end of the reply is calls:
 - With `parallel_tool_calls: false` several objects in a row are text.
 
 The text is held from the brace until decided (calls come out whole when the reply ends; text as
-soon as it can be no call), so a streamed call's arguments come in one fragment.
+soon as it can be no call), so a streamed call's arguments come in one fragment. Text that is
+no call goes out up to its brace, and the rest is read again: it may hold the marker of a call.
 
 ### Drafts under the tools' rule
 
