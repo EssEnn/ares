@@ -52,6 +52,7 @@ the release's notes.
 - `--drafters dflash` finds Muse Glimmer's drafter for a file of any of its quants, not only UD-Q4_K_XL (#495)
 - Muse Glimmer files from older converters, which name the pre-tokenizer `llama4`, load (#521)
 - A chat template whose channels end with a longer marker than its turns no longer ends the server at a load (#510)
+- A JSON schema with a number the grammar engine cannot hold is refused by name; it could end or hold the server, or change an id past 2^53 (#523)
 - A greedy reply is the same plain and streamed when drafts are verified as trees (#494)
 - Within one start, a mixture's greedy reply repeats when the GPUs compute every expert of a step: the routed experts add up in fixed point (#494)
 - A PDF that breaks the parser is refused with a 400, and the server stays up (#494)
