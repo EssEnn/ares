@@ -225,7 +225,8 @@ reply).
 **Where the thinking is** is read off the prompt: its tokens backwards to the last thinking tag the
 template declares. If that is the opening tag (the template opened the thinking, or a continued
 message stands inside it), the reply begins inside it. Otherwise the reply may open it with its
-first text; an answer that begins with anything else has none. The thinking ends at the closing
+first text, white space before the tag apart (the splitter of the reasoning drops it as layout);
+an answer that begins with anything else has none. The thinking ends at the closing
 tag (its tokens count as thinking) or at a call marker the model opens inside it, if the request's
 rule says so (its tokens do not). One `watch::Tracker` follows this over the token bytes for the
 usage count and for the guard's budget (which does not count the tags). Every byte carries its
