@@ -57,6 +57,7 @@ the release's notes.
 - A PDF that breaks the parser is refused with a 400, and the server stays up (#494)
 - `--cache` on a directory with other folders in it no longer deletes them past `--cache-size` (#509)
 - A thin or small image that came out over `--image-max-tokens` is cut to it, not refused (#504)
+- A tool call right after a `{` in the text is read as a call however the stream is cut (#525)
 - PDFs that take long to read no longer keep every other request and stream waiting (#502)
 - `n` completions hold one copy of a large prompt and its tools, not `n` (#461)
 - Clearing old tool results from a long conversation (`context_management`) takes one pass; `clear_tool_uses_20250919` may be given once (#464)
