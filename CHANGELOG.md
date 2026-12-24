@@ -50,6 +50,7 @@ the release's notes.
 - `ares setup` says that Muse Glimmer is a dense model, not a mixture of experts (#485)
 - With `--mmproj-weights vram` a dense model that no device holds beside its image tower is split, not refused (#485)
 - `--drafters dflash` finds Muse Glimmer's drafter for a file of any of its quants, not only UD-Q4_K_XL (#495)
+- A reply that begins with white space and then `<think>` has its thinking in the reasoning, not in the content (#524)
 - Muse Glimmer files from older converters, which name the pre-tokenizer `llama4`, load (#521)
 - A chat template whose channels end with a longer marker than its turns no longer ends the server at a load (#510)
 - A JSON schema with a number the grammar engine cannot hold is refused by name; it could end or hold the server, or change an id past 2^53 (#523)
