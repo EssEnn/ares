@@ -43,24 +43,37 @@ owner for the other 11 to 13. Launching the kernels is about 0.8 ms (computed: 1
 - `--step-profile` says what the host of a mixture did, how the misses were served, and how many steps
   only drafted.
 - `ARES_TEST_HIP_AHEAD=1`: layers that need nothing of the host are not split, and with
-  `ARES_TEST_HIP_GRAPHS=1` a step of such layers is recorded as graphs. Switches, since only a card can
-  say whether they gain anything.
+  `ARES_TEST_HIP_GRAPHS=1` the pieces of a step that hold only such layers are recorded as graphs.
+  Switches, since only a card can say whether they gain anything.
 
-**On CUDA with the same split** (RTX 4070, IQ3_XXS, half of the experts in VRAM, the others read in
-RAM, `ARES_TEST_SPLIT_EXPERTS=1`; run in the order split, ahead, graphs, graphs, ahead, split, with
+**On CUDA with the same split** (RTX 4070, IQ3_XXS, `ARES_TEST_SPLIT_EXPERTS=1`, the experts beyond
+VRAM read in RAM; run in the order split, ahead, ahead, split, with two runs with graphs in the middle,
 builds beside it, load 8 falling to 4), median ms:
 
 | | a row | a window of 4 |
 | --- | ---: | ---: |
 | split at every layer | 10.5, 9.0 | 21.2, 17.1 |
 | layers that need nothing of the host enqueued whole | 8.9, 8.9 | 15.5, 15.3 |
-| the same as graphs | 8.9, 8.8 | 15.4, 14.9 |
 
-- A part of that gain is not the split's: the store then reads the experts of no tier into RAM, so no
-  step waits for the drive. The server's replies were no faster beyond the noise.
-- 49 rows of logits (24 tokens, then the same in windows of 4) are the same to the bit all three ways.
-  They are so too on kernels built to look once for an expert, as AMD's do, which give NaN for one that
-  was not handed over before their launch.
+- In the second line about 34 of the 40 layers of a window ran ahead. A part of the gain is not the
+  split's: the store then reads the experts of no tier into RAM, so no step waits for the drive. The
+  server's replies were no faster beyond the noise.
+- The logits of split and ahead are the same to the bit (49 rows). They are so too on kernels built to
+  look once for an expert, as AMD's do, which give NaN for one that was not handed over before their
+  launch.
+- **Graphs are not measured.** A third run had them switched on, but a step was recorded only where all
+  40 layers ran ahead, and few did: its log counts some 90 recorded steps of more than 500, most of
+  them before the timed ones, and does not say whether a compared row came from one.
+
+**Why so few steps were graphs, and what changed.** A layer runs ahead only while its tiers have a place
+for each of its 256 experts and for the 8 that the reserve keeps free. The tester's layers have 130 in
+VRAM and 139 in RAM, 5 more than that. The balance between the layers moves slots by their worth, and
+his log shows 8 given up by one layer within seconds: such a layer is never complete again. So
+
+- with `ARES_TEST_HIP_AHEAD=1` the balance leaves a layer that room;
+- the pieces of a step (1 to 8 layers) are recorded one by one, and one layer that needs the host keeps
+  only its own piece from being a graph;
+- the step profile says how many layers a step enqueued ahead and how many as graphs.
 
 What these give on an AMD card is not measured yet: [step 7](../hip-testing.md#7-the-decode-of-the-mixture)
 of the tests asks for it.
