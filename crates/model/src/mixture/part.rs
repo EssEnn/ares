@@ -757,6 +757,8 @@ impl<B: MixtureGpu> std::fmt::Debug for Part<B> {
 /// What a part is built from.
 #[derive(Debug)]
 pub struct PartSetup<'a, B: MixtureGpu = Cuda> {
+    /// The architecture of the model, which the memory accounts name the part's memory by.
+    pub name: &'static str,
     /// Which part of the placement this is.
     pub index: usize,
     /// What the part is to the residual streams.
@@ -783,7 +785,7 @@ impl<B: MixtureGpu> Part<B> {
         opts: &Options,
         setup: PartSetup<'_, B>,
     ) -> Result<Self, ModelError> {
-        let PartSetup { index, role, first, shares, head, peers, device, ledger } = setup;
+        let PartSetup { name, index, role, first, shares, head, peers, device, ledger } = setup;
         if shares.is_empty() || first + shares.len() > c.n_layer() {
             return Err(invalid(format!(
                 "part {index} holds {} layers from layer {first} on",
@@ -795,6 +797,7 @@ impl<B: MixtureGpu> Part<B> {
         // The head's rows in the view's order, and the token of each.
         let order = opts.head_order.as_deref().filter(|_| head && role != Role::Worker);
         let w = DeviceWeights::load(
+            name,
             device,
             ledger,
             c,
@@ -821,17 +824,18 @@ impl<B: MixtureGpu> Part<B> {
             device,
             ledger,
             starts,
-            "qwen4exp",
+            name,
         )?;
         if let Some(order) = order {
             let bytes: Vec<u8> = order.iter().flat_map(|t| t.to_le_bytes()).collect();
-            ledger.reserve("qwen4exp head view tokens", bytes.len() as u64)?;
+            ledger.reserve(format!("{name} head view tokens"), bytes.len() as u64)?;
             let tokens = B::DeviceBuffer::new(device, bytes.len() as u64)?;
             tokens.write(0, &bytes)?;
             part.head_tokens = Some(tokens);
         }
         if let Some(setup) = opts.prune.as_ref().filter(|_| role != Role::Worker) {
-            part.prune = Some(PartPrune::new(device, ledger, setup, layers, c.experts().count)?);
+            part.prune =
+                Some(PartPrune::new(name, device, ledger, setup, layers, c.experts().count)?);
         }
         part.measure_mixers();
         part.measure_experts(&moes);

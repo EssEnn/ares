@@ -393,7 +393,8 @@ impl<B: MixtureGpu> Usage<B> {
 /// its files and the shape of its experts. The table of similar experts
 /// (`ExpertNeighbours`) is kept under the same key.
 pub fn profile_key(gguf: &Gguf, c: &Shape) -> ProfileKey {
-    let mut identity = b"qwen4exp\0".to_vec();
+    let name = gguf.architecture().unwrap_or_default();
+    let mut identity = format!("{name}\0").into_bytes();
     for part in 0..gguf.n_parts() {
         crate::files::identity(gguf.path(part as u16), &mut identity);
     }

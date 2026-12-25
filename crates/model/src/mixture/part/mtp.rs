@@ -98,7 +98,9 @@ impl<B: MixtureGpu> Part<B> {
     /// one). `opts.max_rows` is the most rows of a step that only writes keys;
     /// a link has at most `opts.logit_rows`, which must be at most
     /// [`MAX_BATCH`]: links run the decode kernels.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_mtp(
+        name: &str,
         c: &Shape,
         w: &StreamsBlockTensors<'_>,
         opts: &Options,
@@ -131,7 +133,8 @@ impl<B: MixtureGpu> Part<B> {
         let opts = &Options { kv: MTP_KV, prune: None, lora: None, ..opts.clone() };
         let shape = PartShape::whole(c, 0..1, true);
         let f = Self::frame(c, opts, &shape, device)?;
-        let weights = DeviceWeights::load_block(device, ledger, c, w, output, opts.lora.clone())?;
+        let weights =
+            DeviceWeights::load_block(name, device, ledger, c, w, output, opts.lora.clone())?;
         let mut part = Self::assemble(
             c,
             opts,
@@ -143,7 +146,7 @@ impl<B: MixtureGpu> Part<B> {
             device,
             ledger,
             false,
-            "qwen4exp MTP block",
+            &format!("{name} MTP block"),
         )?;
         let rows = u64::from(opts.max_rows);
         let (row, n) = (c.wide() as u64 * 4, c.n_embd as u32);
@@ -163,7 +166,7 @@ impl<B: MixtureGpu> Part<B> {
         let len = act_f16 + f16_bytes;
         let saved = part.f.slot_bytes * u64::from(opts.max_slots);
         let count_bytes = c.experts().count as u64 * 4;
-        ledger.reserve("qwen4exp MTP block input", len + saved + count_bytes)?;
+        ledger.reserve(format!("{name} MTP block input"), len + saved + count_bytes)?;
         let counts = B::DeviceBuffer::new(device, count_bytes)?;
         counts.write(0, &vec![0u8; count_bytes as usize])?;
         part.mtp = Some(State {
@@ -178,7 +181,7 @@ impl<B: MixtureGpu> Part<B> {
             counts,
             counts_host: B::PinnedBuffer::new(device, count_bytes as usize)?,
         });
-        part.prune = Some(PartPrune::drafter(device, ledger, c.experts().count)?);
+        part.prune = Some(PartPrune::drafter(name, device, ledger, c.experts().count)?);
         part.set_inbox_ring(device, INBOX_RING)?;
         part.measure_mixers();
         part.measure_experts(&[w.layer.ffn.experts()]);

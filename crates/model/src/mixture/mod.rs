@@ -128,6 +128,11 @@ pub fn describe(gguf: &Gguf) -> Result<(&'static Architecture, Shape), architect
     Ok((architecture, shape))
 }
 
+/// The row of the model in `gguf` in the table of architectures.
+fn architecture_of(gguf: &Gguf) -> Result<&'static Architecture, Error> {
+    architectures::read(gguf).map_err(|e| Error::invalid(e.to_string()))
+}
+
 /// The indexer of every attention layer of a mixture ([`Shape::check_mixture`]).
 pub fn indexer_of(shape: &Shape) -> Indexer {
     shape.attention_indexer().expect("a mixture's attention layers have an indexer")

@@ -48,6 +48,7 @@ use ares_gguf::Gguf;
 use ares_gpu::{MAX_BATCH, Route, Segment, StepRecord};
 
 use super::Error;
+use super::architecture_of;
 use super::feed::Layout;
 use super::open;
 use super::part::{ExpertAt, Options, Part, StepEnv, ngram_shape};
@@ -673,10 +674,12 @@ fn time_choice<B: MixtureGpu>(
         .zip(memory)
         .map(|(d, m)| Ledger::new(format!("{}{} trial", d.backend_name(), d.ordinal()), m.budget))
         .collect();
+    let name = architecture_of(gguf)?.name;
     let mut parts: Vec<Part<B>> = Vec::with_capacity(n);
     for (index, device) in devices.iter().enumerate() {
         let ledger = &mut ledgers[index];
-        parts.push(open::open_part::<B>(c, w, opts, placement, index, device, ledger, table)?);
+        parts
+            .push(open::open_part::<B>(name, c, w, opts, placement, index, device, ledger, table)?);
     }
     open::connect_all(&mut parts, placement, c)?;
 

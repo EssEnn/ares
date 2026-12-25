@@ -38,6 +38,7 @@ use ares_runtime::expert_store::{
 };
 
 use super::Error;
+use super::architecture_of;
 use super::feed::{
     Fill, Layout, build_store, cpu_pool, decide_in_ram, device_slots, one_tier_reachable, places,
     price_in_ram, reader_block,
@@ -345,6 +346,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
         if devices.is_empty() {
             return Err(Error::invalid("a session needs a device"));
         }
+        let name = architecture_of(gguf)?.name;
         let model = &opts.model;
         let Chosen { mut placement, speeds, memory } = choose::<B>(gguf, c, w, &devices, model)?;
         let mut ledgers: Vec<Ledger> = devices
@@ -362,6 +364,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
         for (index, device) in devices.iter().enumerate() {
             let ledger = &mut ledgers[index];
             parts.push(open::open_part::<B>(
+                name,
                 c,
                 w,
                 &model.part,
@@ -380,7 +383,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
         let mut far = Vec::new();
         let ram = PinnedRam::new(u64::MAX / 4);
         for (index, part) in parts.iter_mut().enumerate() {
-            ledgers[index].reserve("qwen4exp K/V and key pools", part.pool_bytes())?;
+            ledgers[index].reserve(format!("{name} K/V and key pools"), part.pool_bytes())?;
             pools.push(B::DeviceBuffer::new(&devices[index], part.pool_bytes())?);
             if let Some(mut pool) = part.open_far(&ram)? {
                 pool.lock_all().map_err(|short| match short {
@@ -492,7 +495,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
         }
         if model.part.prune.is_some() {
             pinned.reserve(
-                "qwen4exp pruning mask",
+                format!("{name} pruning mask"),
                 PruneMask::<B>::bytes(c.n_layer(), c.experts().count),
             )?;
         }

@@ -931,7 +931,8 @@ impl<B: MixtureGpu> Mixture<B> {
     /// How a missed expert is served is not in it: the CPU's sums of a miss
     /// differ from a device's by rounding, as two runs differ in their misses.
     fn state_fingerprint(&self) -> Vec<u8> {
-        let mut out = model::fingerprint_files("qwen4exp", &self.gguf, self.mtp.as_deref());
+        let mut out =
+            model::fingerprint_files(self.architecture.name, &self.gguf, self.mtp.as_deref());
         let o = &self.opts.part;
         let settings = format!(
             "kv {:?} keys {:?} state {:?} precision {:?} mtp {:?}",

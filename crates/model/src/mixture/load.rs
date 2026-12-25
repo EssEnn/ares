@@ -548,9 +548,10 @@ impl<B: MixtureGpu> DeviceWeights<B> {
     /// Lays out and uploads what a part of `role` holds of the layers from
     /// `first` on (`shares` says what of each), and the final mixer and the
     /// output head when `head` is set (its rows in `order` when a head view
-    /// orders them), after reserving them in the ledger.
+    /// orders them), after reserving them in the ledger under the architecture's `name`.
     #[allow(clippy::too_many_arguments)]
     pub fn load(
+        name: &str,
         device: &B::Device,
         ledger: &mut Ledger,
         c: &Shape,
@@ -579,7 +580,7 @@ impl<B: MixtureGpu> DeviceWeights<B> {
         let lora_bound: Vec<(u32, String)> =
             layout.arena.lora_bound.drain().map(|(adapter, name)| (adapter as u32, name)).collect();
         let len = layout.arena.bytes();
-        ledger.reserve("qwen4exp dense weights", len)?;
+        ledger.reserve(format!("{name} dense weights"), len)?;
         let arena = layout.allocate::<B>(device, len)?;
         let started = Instant::now();
         let mut reader = Reader::new();
@@ -605,6 +606,7 @@ impl<B: MixtureGpu> DeviceWeights<B> {
     /// and its own final mixer. Its output head is `output`, the model's, which
     /// is on `device` already.
     pub fn load_block(
+        name: &str,
         device: &B::Device,
         ledger: &mut Ledger,
         c: &Shape,
@@ -621,7 +623,7 @@ impl<B: MixtureGpu> DeviceWeights<B> {
         let lora_bound: Vec<(u32, String)> =
             layout.arena.lora_bound.drain().map(|(adapter, name)| (adapter as u32, name)).collect();
         let len = layout.arena.bytes();
-        ledger.reserve("qwen4exp MTP block weights", len)?;
+        ledger.reserve(format!("{name} MTP block weights"), len)?;
         let arena = layout.allocate::<B>(device, len)?;
         let started = Instant::now();
         let mut reader = Reader::new();

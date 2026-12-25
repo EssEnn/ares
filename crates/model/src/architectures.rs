@@ -222,6 +222,50 @@ mod tests {
         assert!(named("qwen35-mtp").is_none() && named("dflash").is_none());
     }
 
+    /// The code the pipelines share names no architecture: what a model is, they read from its
+    /// description. Comments may, and the tests, which need a model.
+    #[test]
+    fn no_shared_code_names_an_architecture() {
+        let mut names: Vec<String> = ARCHITECTURES
+            .iter()
+            .flat_map(|a| [Some(a.name), a.block.as_ref().map(|block| block.name)])
+            .flatten()
+            .flat_map(|name| [name.to_owned(), name.replace('-', "_")])
+            .collect();
+        names.push("nemochonk".to_owned());
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut folders =
+            ["blocks", "dense", "mixture", "pipeline"].map(|f| source.join(f)).to_vec();
+        let (mut files, mut found) = (0, Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                files += 1;
+                let text = std::fs::read_to_string(&path).unwrap();
+                // A file of tests alone, and the modules of tests in the others: from their
+                // attribute to the brace that closes them.
+                let of_tests = ["tests.rs", "pinned.rs"].map(|name| path.ends_with(name));
+                let mut in_tests = of_tests.contains(&true);
+                let mut lines = text.lines().enumerate().peekable();
+                while let Some((at, line)) = lines.next() {
+                    let next = lines.peek().map_or("", |(_, next)| next);
+                    in_tests |= line == "#[cfg(test)]" && next.ends_with('{');
+                    let code = line.split("//").next().unwrap_or_default();
+                    if !in_tests && names.iter().any(|name| code.contains(name.as_str())) {
+                        found.push(format!("{}:{}: {line}", path.display(), at + 1));
+                    }
+                    in_tests &= line != "}" || of_tests.contains(&true);
+                }
+            }
+        }
+        assert!(files > 50, "{files} files under {}", source.display());
+        assert!(found.is_empty(), "shared code names an architecture:\n{}", found.join("\n"));
+    }
+
     #[test]
     fn an_architecture_without_a_block_says_so() {
         let muse = named("muse-glimmer").unwrap();

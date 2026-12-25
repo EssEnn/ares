@@ -291,6 +291,7 @@ impl<B: MixtureGpu> MtpBlock<B> {
     /// [`MAX_BATCH`] rows. `table` is the embedding table on the host.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open(
+        name: &str,
         c: &Shape,
         w: &StreamsBlockTensors<'_>,
         opts: &Options,
@@ -320,10 +321,10 @@ impl<B: MixtureGpu> MtpBlock<B> {
             )));
         }
         let head = (Mat { n_out: view.rows, ..mat }, at);
-        let part = Part::open_mtp(&block, w, &opts, index, head, device, ledger)?;
+        let part = Part::open_mtp(name, &block, w, &opts, index, head, device, ledger)?;
         let weights = part.weight_bytes();
         let pool_bytes = part.pool_bytes();
-        ledger.reserve("qwen4exp MTP block K, V and keys", pool_bytes)?;
+        ledger.reserve(format!("{name} MTP block K, V and keys"), pool_bytes)?;
         let pools = B::DeviceBuffer::new(device, pool_bytes.max(64))?;
         // The rows of the embedding table of the tokens a link can pick, in
         // page-locked RAM (the model counts them in what it needs of `--ram`):
@@ -351,7 +352,7 @@ impl<B: MixtureGpu> MtpBlock<B> {
             device,
             ledger,
             DriverSetup {
-                label: "qwen4exp MTP block".into(),
+                label: format!("{name} MTP block"),
                 width: wide as u32,
                 max_slots: opts.max_slots,
                 max_rows: model_rows,

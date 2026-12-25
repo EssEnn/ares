@@ -159,6 +159,7 @@ impl<B: MixtureGpu> Mixture<B> {
         let tower = self.open_tower(&mut cx)?;
         let weights = self.tensors().map_err(|e| invalid(e.to_string()))?;
         let mut part = open::open_part::<B>(
+            self.architecture.name,
             c,
             &weights,
             o,
@@ -397,6 +398,7 @@ impl<B: MixtureGpu> Mixture<B> {
         let head =
             block_of(self.architecture, draft, &self.gguf).map_err(|e| invalid(e.to_string()))?;
         let block = MtpBlock::open(
+            self.architecture.name,
             c,
             &head,
             &self.opts.part,

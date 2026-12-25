@@ -38,6 +38,7 @@ use crate::pipeline::{Shape, Tensors};
 /// `placement` places it, with the token rows it stages a step's rows from.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn open_part<B: MixtureGpu>(
+    name: &'static str,
     c: &Shape,
     w: &Tensors<'_>,
     opts: &Options,
@@ -48,7 +49,7 @@ pub(super) fn open_part<B: MixtureGpu>(
     rows: &Arc<HostTable>,
 ) -> Result<Part<B>, ModelError> {
     let PartPlan { role, first, shares, head, peers } = placement.part(c, index);
-    let setup = PartSetup { index, role, first, shares, head, peers, device, ledger };
+    let setup = PartSetup { name, index, role, first, shares, head, peers, device, ledger };
     let mut part = Part::open(c, w, opts, setup)?;
     part.set_token_rows(rows.clone());
     Ok(part)
