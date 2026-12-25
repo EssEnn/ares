@@ -167,7 +167,7 @@ one thing; each is set in front of the command of step 4 or 5, and a server with
 | `ARES_TEST_HIP_GRAPHS=1` | step 4, a dense model: a step is one recorded HIP graph and not a launch a kernel. Are the answers the same, and is decode (`eval time`) faster? On the RX 9070 XT the 0.8B decoded 7 to 10 % faster with the same answers |
 | `ARES_TEST_READ_IN_RAM=never` | step 5: experts in RAM are uploaded or computed by the CPU, and not read by the card where they lie. `always` reads them there whatever the load measured |
 | `ARES_TEST_HIP_AHEAD=1` | step 5: a layer whose every expert is in VRAM or in RAM is enqueued without waiting for the host |
-| `ARES_TEST_HIP_AHEAD=1 ARES_TEST_HIP_GRAPHS=1` | step 5: the same, and a step all of whose layers are so is recorded as HIP graphs |
+| `ARES_TEST_HIP_AHEAD=1 ARES_TEST_HIP_GRAPHS=1` | step 5: the same, and the pieces of a step (1 to 8 layers) all of whose layers are so are recorded as HIP graphs |
 | `ARES_TEST_HIP_READ_ONE=1` | step 5: the mixers read in one launch. The step may hang: last, if at all |
 
 ### 7. The decode of the mixture
@@ -180,18 +180,32 @@ wrong:
 
 ```sh
 s() { target/release/ares --model qwen4-35b-a3b --devices ROCm0 --drafters mtp --context 32768 \
-    --ram 20G --port 8000 --step-profile 64 --log-file "$@"; }
-s 35b-hip.log                                                         # what the server does by itself
-ARES_TEST_READ_IN_RAM=never s 35b-hip-never.log                       # the way it was before
-ARES_TEST_HIP_AHEAD=1 s 35b-hip-ahead.log
-ARES_TEST_HIP_AHEAD=1 ARES_TEST_HIP_GRAPHS=1 s 35b-hip-graphs.log
-s 35b-hip-15g.log --vram 15G                                          # as much VRAM as Vulkan takes
+    --port 8000 --step-profile 64 --log-file "$@"; }
+s 35b-hip.log --ram 20G                                      # what the server does by itself
+ARES_TEST_READ_IN_RAM=never s 35b-hip-never.log --ram 20G    # uploaded or computed by the CPU
+ARES_TEST_HIP_AHEAD=1 s 35b-hip-ahead.log --ram 20G
+ARES_TEST_HIP_AHEAD=1 ARES_TEST_HIP_GRAPHS=1 s 35b-hip-graphs.log --ram 20G
+s 35b-hip-15g.log --ram 20G --vram 15G                       # as much VRAM as Vulkan takes
+s 35b-hip-small.log --ram 4G                                 # most experts beyond VRAM on the drive
+ARES_TEST_READ_IN_RAM=never s 35b-hip-small-never.log --ram 4G
 ```
 
-We look at the line `experts in RAM on ROCm0: ...`, which must end in `read where they lie` and price
-"served over the link" no lower than its upload; the `eval time` lines; what the step profile says
-behind `the mixture:`; and whether the answers begin alike. Send the whole logs. After a memory fault
-do not go on ([before you start](#testing-an-amd-card-through-hip)).
+The last two stand for a machine with little RAM. There a card that reads experts in RAM also waits
+for every expert that only the drive holds, where the CPU would have computed it; nobody has measured
+which is faster.
+
+We look at:
+
+- the line `experts in RAM on ROCm0: ...`: it must end in `read where they lie` and price "served
+  over the link" no lower than its upload; with `ARES_TEST_READ_IN_RAM` it says that the switch
+  decided;
+- the `eval time` lines, and whether the answers begin alike;
+- what the step profile says behind `the mixture:`. With the third and fourth line it says how many of
+  the 40 layers a step enqueued without a wait and how many as recorded graphs. If those are not near
+  40, that run has measured something else.
+
+Send the whole logs. After a memory fault do not go on
+([before you start](#testing-an-amd-card-through-hip)).
 
 ## What a failure would tell
 

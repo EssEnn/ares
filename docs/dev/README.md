@@ -243,7 +243,7 @@ variable, the same in every crate:
 | --- | --- | --- |
 | `ARES_TEST_DEVICE` | the device of a one-device test (CUDA ordinal, or the place among the Vulkan devices the switches leave) | `0` |
 | `ARES_TEST_DEVICES` | the devices of a test of several, as a list | `0` in `ares-model`; `0,1` in the server's suites |
-| `ARES_TEST_HIP_GRAPHS` | read by `ares` itself: the steps of a dense model on AMD's cards are recorded as HIP graphs, as CUDA's are, to compare with the launches; those of a mixture too, with `ARES_TEST_HIP_AHEAD` | off |
+| `ARES_TEST_HIP_GRAPHS` | read by `ares` itself: the steps of a dense model on AMD's cards are recorded as HIP graphs, as CUDA's are, to compare with the launches; those of a mixture too, with `ARES_TEST_HIP_AHEAD`, in the pieces whose layers all run ahead | off |
 | `ARES_TEST_HIP_AHEAD` | read by `ares` itself and by the tests of `ares-model`: where a mixture's steps are split at the experts, a layer whose every expert is in VRAM or read in RAM is enqueued without waiting for the host ([experts.md](architecture/experts.md#members-loans-and-promotions)) | off |
 | `ARES_TEST_READ_IN_RAM` | read by `ares` itself, and `always` by the tests of `ares-model`: `always` or `never` has the cards read the experts of the RAM tier where they lie, or not, instead of measuring it at load | measured |
 | `ARES_TEST_HIP_READ_ONE` | read by `ares-cuda` itself: `1` launches a mixer's read as one kernel on AMD's cards too, whose second half waits for the blocks of its first; the step may hang | off |

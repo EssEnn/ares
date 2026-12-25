@@ -38,10 +38,10 @@ call the same functions by other names, and every later change would have to be 
 | Names | `ROCm0`, as llama.cpp's build for HIP names them; the log's backend is HIP |
 | Integrated GPUs | left out beside a card, as on Vulkan (`Gfx::is_integrated`, by the target) |
 | Missing experts in a step | the step is split at each layer's experts, as on Vulkan (`ExpertHandoff::Split`): a kernel must not wait for a word that a copy of another stream writes ([why](#the-experts)) |
-| Missing experts that RAM holds | read there by the card where the load measures that no slower than an upload or the CPU's job ([experts.md](experts.md#members-loans-and-promotions)). `ARES_TEST_READ_IN_RAM=<always\|never>` decides it by hand |
+| Missing experts that RAM holds | read there by the card where the load measures that no slower than an upload or the CPU's job ([experts.md](experts.md#members-loans-and-promotions)). `ARES_TEST_READ_IN_RAM=<always\|never>` decides it by hand. Then an expert that only the drive holds is never computed by the CPU either: what that does on a machine with most experts on the drive is not measured |
 | Layers that need nothing of the host | split all the same; `ARES_TEST_HIP_AHEAD=1` enqueues them without a wait, until a card has shown what that gives |
 | A mixture on several cards | a range of layers each: `--split tensor` is refused, since a worker's kernels wait in a step for missing experts |
-| Steps of few rows | launched kernel by kernel, without graphs; `ARES_TEST_HIP_GRAPHS=1` records them for a dense model, and with `ARES_TEST_HIP_AHEAD=1` for a mixture's steps whose layers all need nothing of the host |
+| Steps of few rows | launched kernel by kernel, without graphs; `ARES_TEST_HIP_GRAPHS=1` records them for a dense model, and with `ARES_TEST_HIP_AHEAD=1` for the pieces of a mixture's steps whose layers all need nothing of the host |
 | Checking the split at the experts without an AMD card | `ARES_TEST_SPLIT_EXPERTS=1` runs it on NVIDIA's |
 | Self-check | runs HIP's devices, tested or not, where there is no NVIDIA card this build runs, and counts `--vram` on them |
 
