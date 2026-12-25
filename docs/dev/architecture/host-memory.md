@@ -163,7 +163,7 @@ with `Retry-After`) and goes on (`docs/dev/architecture/overview.md`, "When a se
 `fit_saves` still keeps the plan from asking for more places than the limit holds; this is the
 way down where it was wrong or the machine's memory moved.
 
-**Experts left on the drive are said at load** (`load/qwen4exp.rs`, `log_on_the_drive`). After
+**Experts left on the drive are said at load** (`load/mixture.rs`, `log_on_the_drive`). After
 the tiers are filled, the load says how many experts have a slot in neither VRAM nor the tier
 (at least: the tier may hold copies of experts VRAM holds) and their bytes. A step reads the
 drive whenever it picks one of them. When `--ram` keeps them there while the machine has more

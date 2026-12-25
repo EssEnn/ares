@@ -68,7 +68,7 @@ tokens first, the model's logits in that order.
   copies where the model keeps them) and over windows in VRAM (`window_price`), and takes the
   widest window that costs a link no more (`WindowPrice::widest`); the copies stay while what they
   spare the chain's links in reads from RAM beats what their VRAM spares as expert slots
-  (`Planning::mtp_window` in `server/src/load/qwen4exp.rs`), else the window is the dense limit's
+  (`Planning::mtp_window` in `server/src/load/mixture.rs`), else the window is the dense limit's
   cells, read where they lie. The log's plan line says what was measured and chosen. Off unless
   `--mtp-window on` asks for it: on the 35B on one RTX 4070 the window drafted no faster than the
   indexer's picks from 128K to 508K tokens (a link 1.42 against 1.49 ms, and fewer drafts right
@@ -344,7 +344,7 @@ decided at load:
    and the price of 1024 far copies as slots followed it from 864 to 1300 us, #363). A 2 MiB read
    at 3 GB/s is about 0.7 ms against an upload's 85 us, so on a machine short of RAM (#194) a slot
    spares several times more and fewer pages stay near.
-4. *By value per byte* (`crates/runtime/src/worth.rs`, `server/src/load/qwen4exp/value.rs`). The
+4. *By value per byte* (`crates/runtime/src/worth.rs`, `server/src/load/mixture/value.rs`). The
    load reads the usage profile before it plans (`value::usage_heat`) and prices each device's
    slots layer by layer: a slot holding the `n`th hottest expert the device owns of a layer spares
    its expected picks a decode step (the layer's heat share times the experts a row picks) times

@@ -46,6 +46,7 @@ use ares_core::Ledger;
 use ares_gpu::{DevicePtr, MAX_BATCH};
 use ares_runtime::ModelError;
 
+use super::core;
 use super::{
     ActivationForm, MTP_KV, Options, Part, PartShape, Role, StepEnv, WeightLayout, invalid, wide,
 };
@@ -53,7 +54,6 @@ use crate::mixture::backend::prelude::*;
 use crate::mixture::load::{DeviceWeights, Mat, MixerW};
 use crate::mixture::prune::PartPrune;
 use crate::qwen4exp::Config;
-use crate::qwen4exp::arch;
 use crate::qwen4exp::weights::MtpWeights;
 use ares_gpu::Cuda;
 
@@ -356,7 +356,7 @@ impl<B: MixtureGpu> Part<B> {
         let write = self.take_write();
         self.read(env.stream, &mixer, write, Some(self.at(s.inj_a)), self.at(s.m), None, rows)?;
         let at = self.f.attention[i].ok_or_else(|| invalid("not an attention layer"))?;
-        arch::follow(self, env, a, (i, at))
+        core::follow(self, env, a, (i, at))
     }
 
     /// Ends a step whose rows only wrote keys ([`Part::enqueue_keys`]): no

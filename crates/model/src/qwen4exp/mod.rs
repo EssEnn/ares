@@ -7,7 +7,6 @@
 //! (Qwen4-27B, `docs/dev/studies/qwen4-dense.md`): the same architecture, which
 //! the mixture pipeline refuses by name ([`Config::mixture_only`]).
 
-pub(crate) mod arch;
 pub mod config;
 mod error;
 pub mod reference;

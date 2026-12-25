@@ -62,6 +62,7 @@ use ares_quant::act;
 use ares_runtime::expert_store::cpu::act_bytes as cpu_act_bytes;
 use ares_runtime::{ModelError, PinnedRam};
 
+mod core;
 mod dflash;
 mod frame;
 mod graphs;
@@ -100,6 +101,7 @@ use crate::blocks::indexer::{self, Carry, Indexer, Keys};
 use crate::blocks::mixer::{Chain, Mixer, MixerWeights, Product, Read};
 use ares_gpu::Cuda;
 
+use self::core::Core;
 use crate::blocks::invalid;
 use crate::blocks::kv;
 use crate::blocks::recurrent::{self, Recurrent};
@@ -108,7 +110,6 @@ use crate::blocks::slots::Arena;
 use crate::blocks::step;
 use crate::mixture::backend::prelude::*;
 use crate::qwen4exp::Config;
-use crate::qwen4exp::arch::{self, Core};
 use crate::qwen4exp::weights::{Moe, Weights};
 
 pub use crate::blocks::PAGE_ENTRY;
@@ -229,7 +230,7 @@ pub struct Options {
 /// with it (after Strata's drafter, which attends densely over its newest 32 768 cells in a
 /// ring in VRAM). The ring is the block's copies of far blocks (`blocks/far/copies.rs`), sized
 /// to hold the windows of the sequences a step drafts for; a cell of a near page is read where
-/// it lies. The load chooses both by a measurement (`server/src/load/qwen4exp.rs`).
+/// it lies. The load chooses both by a measurement (`server/src/load/mixture.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MtpWindow {
     /// Cells of the window; 0: the links attend over the indexer's picks, as the model's
@@ -3108,7 +3109,7 @@ impl<B: MixtureGpu> Part<B> {
         self.dflash_tap(env, layer.layer)?;
         let own = match self.core(i, &layer.core)? {
             Some(core) => {
-                arch::core(self, env, core)?;
+                core::core(self, env, core)?;
                 true
             }
             None => false,
@@ -3147,7 +3148,7 @@ impl<B: MixtureGpu> Part<B> {
     }
 
     /// The recurrent or attention half of layer `i` with where its state lies, for the Qwen4
-    /// halves (`qwen4exp/arch.rs`); `None` where the part holds no head of the layer.
+    /// halves (`part/core.rs`); `None` where the part holds no head of the layer.
     fn core<'w>(&self, i: usize, w: &'w MixerW) -> Result<Option<Core<'w, Part<B>>>, ModelError> {
         Ok(match w {
             MixerW::Recurrent(r) => {
@@ -3178,7 +3179,7 @@ impl<B: MixtureGpu> Part<B> {
                 self.swap(env, Some(wait), None, None)?;
                 self.prepare_arrival(env.stream, rows)?;
                 let at = self.f.recurrent[i].ok_or_else(|| invalid("not a recurrent layer"))?;
-                arch::core(self, env, Core::Recurrent(r, at))?;
+                core::core(self, env, Core::Recurrent(r, at))?;
                 let regions = self.regions.as_ref().map_or(0, |r| r.0[i]);
                 self.pending = Some(Pending::Core {
                     own: true,

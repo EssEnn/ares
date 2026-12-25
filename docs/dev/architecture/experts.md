@@ -42,7 +42,7 @@ tiers start empty and the first texts wait for the drive.
   - The store's lock is let go between turns, so the machine's watch can shrink the tier.
   - Without a profile, the start reads the warm-up text, writes the profile at once and fills
     from the heat the warm-up left (`Qwen4Exp::fill_from_heat`). The warm-up is cut after
-    120 s (`WARM_UP_BOUND` in `crates/server/src/load/qwen4exp/tiers.rs`): it is there to learn
+    120 s (`WARM_UP_BOUND` in `crates/server/src/load/mixture/tiers.rs`): it is there to learn
     which experts a text uses, and its steps wait for the drive at nearly every layer, which on
     a slow drive (or where a prompt is read 8 rows a step) took minutes (#345). It logs a line when it
     starts, its progress every 10 s (tokens read, where the misses came from, bytes from the

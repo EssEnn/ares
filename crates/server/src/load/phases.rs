@@ -1,6 +1,6 @@
 //! One skeleton of phases for both loads: what every load does, in this order, with a line in
 //! the log as each phase begins and one as it ends with its time. A pipeline's load fills the
-//! phases in ([`Pipeline`] and [`Placed`]): `dense.rs` and `qwen4exp.rs`.
+//! phases in ([`Pipeline`] and [`Placed`]): `dense.rs` and `mixture.rs`.
 //!
 //! 1. **plan**: the model's line, and what was asked, read and checked before a device is
 //!    touched;
