@@ -1366,6 +1366,17 @@ pub(super) fn price_in_ram<B: MixtureGpu>(
     Ok(prices)
 }
 
+/// Whether an expert read where it lies in RAM costs a layer no more than serving it over the
+/// link or on the CPU (`cpu` seconds) would ([`decide_in_ram`]). The CPU's job comes after the
+/// same reaction of the host as an upload. In a step split at its experts (`split`) they are
+/// launched behind the upload, so serving one takes no less than its upload does: a price below
+/// that measured something else (the first AMD card was priced so, #514).
+fn in_place_pays(price: &InRamPrice, cpu: f64, split: bool) -> bool {
+    let react = (price.served - price.upload).max(0.0);
+    let served = if split { price.upload + react } else { price.served };
+    price.in_place <= served.min(react + cpu)
+}
+
 /// Decides for every device of `store` (`devices[d]` its device) whether its decode kernels read
 /// the misses the RAM tier holds where they lie, over the link (#219, `expert_store/far.rs`),
 /// and has the store do so where they do. With [`InRam::Measured`] (the engine's way) a device
@@ -1411,9 +1422,8 @@ pub(super) fn decide_in_ram<B: MixtureGpu>(
                         .cost_model()
                         .and_then(|m| m.job_time((shape.gate_ty, shape.down_ty), 1))
                         .unwrap_or(f64::INFINITY);
-                    // The CPU's job comes after the same reaction of the host as an upload.
-                    let react = (price.served - price.upload).max(0.0);
-                    let on = price.in_place <= price.served.min(react + cpu);
+                    let split = device.expert_handoff() != ares_gpu::ExpertHandoff::Device;
+                    let on = in_place_pays(&price, cpu, split);
                     lines.push(format!(
                         "experts in RAM on {}{}: one read where it lies costs a layer of one \
                          row {:.0} us, served over the link {:.0} us (its upload {:.0} us), on \
@@ -1746,6 +1756,36 @@ mod tests {
                 "{ram} bytes, {drives} drives, {staging} slots: {refused:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod in_ram_tests {
+    use super::*;
+
+    /// An expert in place against one served, of the measured prices in microseconds.
+    fn pays(in_place: f64, upload: f64, served: f64, cpu: f64, split: bool) -> bool {
+        let price = InRamPrice {
+            in_place: in_place * 1e-6,
+            upload: upload * 1e-6,
+            served: served * 1e-6,
+            expert_bytes: 2 << 20,
+        };
+        in_place_pays(&price, cpu * 1e-6, split)
+    }
+
+    #[test]
+    fn an_expert_is_read_in_place_where_serving_it_costs_more() {
+        for split in [false, true] {
+            assert!(pays(50.0, 79.0, 95.0, 77.0, split));
+            assert!(!pays(108.0, 81.0, 100.0, 150.0, split), "the upload costs less");
+            assert!(!pays(108.0, 81.0, 120.0, 60.0, split), "the CPU costs less");
+        }
+        // The first AMD card's load (#514): "served" was the time of kernels that had not waited
+        // for the upload.
+        assert!(pays(50.0, 79.0, 5.0, 77.0, true));
+        // Kernels that wait overlap the upload with the experts that are there.
+        assert!(!pays(50.0, 79.0, 45.0, 77.0, false));
     }
 }
 

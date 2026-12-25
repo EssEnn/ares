@@ -2415,7 +2415,8 @@ impl crate::ExpertKernels<Cuda> for ares_cuda::ExpertKernels {
     }
 
     fn price_in_ram(&self, shape: &crate::ExpertShape) -> Result<crate::InRamPrice> {
-        Ok(ares_cuda::ExpertKernels::price_in_ram(self, shape)?)
+        let split = crate::Device::expert_handoff(self.device()) != crate::ExpertHandoff::Device;
+        Ok(ares_cuda::ExpertKernels::price_in_ram(self, shape, split)?)
     }
 
     unsafe fn route(

@@ -74,8 +74,8 @@ slowly and by heat. Misses are served by the CPU or over the link, whichever end
   Flash-Next's 48, the same in page-locked RAM).
   - The decode kernels read an expert from its VRAM slot, else where its record is published,
     else wait on the device for either (`kernels/expert_layout.cuh`). Both hold the same bytes,
-    so the logits equal a run with every expert in a slot, bit for bit (`qwen4exp_device`,
-    `experts_read_where_they_lie_in_ram_change_nothing`).
+    so the logits equal a run with every expert in a slot, bit for bit (`mixture_pipeline`,
+    `where_an_expert_lies_changes_no_bit`).
   - Such a miss needs no upload and no CPU job; if its record was published before the step,
     the kernels wait for nothing the host does. The host is still in the step: every route
     record goes to it, and the flow's lead (`LEAD_LAYERS`) still bounds it, so this alone does
@@ -100,8 +100,10 @@ slowly and by heat. Misses are served by the CPU or over the link, whichever end
     `ExpertKernels::price_in_ram`): what one expert read in place adds to a one-row layer,
     against the same expert uploaded after the host sees an event the step records, and against
     the CPU's job of it. The load logs the numbers (`experts in RAM on CUDA0: ...`). On the
-    RTX 4070 (35B): 108 us in place against an upload of 81 us alone. Only a device that reads
-    so gets the tables in its kernels. Strata serves misses the same way (q4_lite: a pointer per
+    RTX 4070 (35B): 108 us in place against an upload of 81 us alone. The kernels are launched
+    before that upload and wait for it; on a device whose steps are split at the experts they are
+    launched behind it, as in its steps, and an expert served so is never priced below its upload.
+    Only a device that reads so gets the tables in its kernels. Strata serves misses the same way (q4_lite: a pointer per
     expert into VRAM or page-locked host memory).
 - *A miss* otherwise goes to the CPU or over the link, per layer and step, by measured costs
   (`CostModel`: a CPU job by the layer's expert types and pairs, timed at load and by every job;
