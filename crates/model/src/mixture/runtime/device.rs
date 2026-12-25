@@ -247,6 +247,9 @@ impl<B: MixtureGpu> Qwen4ExpDevice<B> {
         )? {
             SequenceFault::add_to(&mut self.faults, fault);
         }
+        if !self.only_drafts {
+            self.flow.look_ahead(&mut self.part, self.index, rows, stream)?;
+        }
         // What this part keeps of a pass that has ended, or that another pass of the same
         // rows has taken the loan of, goes; a paused pass goes on.
         self.forget_ended_pass();

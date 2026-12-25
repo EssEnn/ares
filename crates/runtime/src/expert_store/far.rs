@@ -37,6 +37,15 @@
 //! reads in place, through the slot left free. Other withdrawals wait for the step's end: a
 //! kernel may be reading what a record names.
 //!
+//! **Complete layers.** A layer of which every expert is in a VRAM slot or published when a step
+//! begins needs nothing of the host in that step, whatever its router picks: no expert it holds
+//! so leaves in the step (a layer's experts move only for its own misses, and it has none), and
+//! the entry of one that a promotion has brought into a slot is written once the layer has passed.
+//! On a device whose steps are split at the experts such a layer can be enqueued whole, once the
+//! step's stream waits for what the store has enqueued so far. The store looks for them where it
+//! was asked to ([`ExpertStore::watch_complete_layers`]), and reads the experts that neither tier
+//! holds into a layer whose tiers have the room for all of its experts.
+//!
 //! **Giving memory back.** The RAM tier moves experts between its slots when it gives pieces
 //! back ([`ExpertStore::shrink_ram`]), so every record is withdrawn first; the next step
 //! publishes again.
@@ -57,6 +66,9 @@ pub(super) struct Far {
     /// reads from the file the step may wait for, without withdrawing a record in the step
     /// (`ExpertStore::far_make_room`).
     reserve: usize,
+    /// Whether every step looks for the complete layers, and which they are in the running step.
+    watch: bool,
+    complete: Vec<bool>,
 }
 
 impl Far {
@@ -65,7 +77,14 @@ impl Far {
             on: vec![false; devices],
             published: vec![vec![false; experts]; layers],
             reserve: reserve.max(1),
+            watch: false,
+            complete: vec![false; layers],
         }
+    }
+
+    /// Whether the last step that began found `layer` complete ([`ExpertStore::is_complete`]).
+    pub(super) fn is_complete(&self, layer: usize) -> bool {
+        self.complete.get(layer).copied().unwrap_or(false)
     }
 }
 
@@ -108,6 +127,64 @@ impl<D: SlotDevice> ExpertStore<D> {
     /// Whether `expert` of `layer` is read where it lies in RAM now.
     pub fn is_published(&self, layer: usize, expert: u32) -> bool {
         self.far.published.get(layer).and_then(|p| p.get(expert as usize)).copied().unwrap_or(false)
+    }
+
+    /// Has every step from the next on look for the layers whose kernels need nothing of the host
+    /// in it ([`ExpertStore::is_complete`]).
+    pub fn watch_complete_layers(&mut self, on: bool) {
+        self.far.watch = on;
+        self.far.complete.fill(false);
+    }
+
+    /// Whether every expert of `layer` was in a VRAM slot or published in RAM when the running
+    /// step began. Its kernels find every pick without the host once they wait for what the
+    /// store had enqueued by then ([`Slots::hand_over`](super::device::Slots::hand_over)).
+    pub fn is_complete(&self, layer: usize) -> bool {
+        self.in_step && self.far.is_complete(layer)
+    }
+
+    /// At the start of a step, once [`ExpertStore::far_settle`] has published: finds the
+    /// complete layers. What no tier holds of a layer that has room for all of its experts is
+    /// read into RAM, as a guess behind everything a step waits for.
+    pub(super) fn far_find_complete(&mut self) {
+        if !self.far.watch {
+            return;
+        }
+        for layer in 0..self.layers.len() {
+            self.far.complete[layer] = false;
+            if !self.far_layer(layer) {
+                continue;
+            }
+            let (vram, ram) = (&self.vram.sets[layer], &self.ram.sets[layer]);
+            let published = &self.far.published[layer];
+            let outside: Vec<u32> = (0..published.len() as u32)
+                .filter(|e| !published[*e as usize] && !vram.contains(*e))
+                .collect();
+            // The entry of an expert that a wide step left in transit is written behind its bytes
+            // on a stream that no step waits for: while one is on its way the layer is not one
+            // whose tables stand still.
+            self.far.complete[layer] = outside.is_empty() && !self.transit.adopts_into(layer);
+            let reserve = self.far.reserve.min(ram.n_slots() / 4).max(1);
+            if outside.is_empty() || vram.n_slots() + ram.n_slots() < published.len() + reserve {
+                continue;
+            }
+            let absent: Vec<u32> = outside
+                .into_iter()
+                .filter(|e| !ram.contains(*e) && !ram.is_loading(*e) && !vram.is_loading(*e))
+                .collect();
+            self.guess_experts(layer, &absent);
+        }
+    }
+
+    /// A record of a complete layer names a pick that neither tier has for the device: its
+    /// kernels may have run without the expert, so the step must not end as if it had one.
+    fn far_missed(&self, layer: usize, expert: u32) -> Result<(), StoreError> {
+        if !self.far.complete[layer] {
+            return Ok(());
+        }
+        Err(StoreError::Plan(format!(
+            "expert {expert} of layer {layer} was in no tier for a step enqueued ahead of the host"
+        )))
     }
 
     /// Publishes `expert` of `layer` where the RAM tier holds it; in a step at once (`now`),
@@ -270,6 +347,7 @@ impl<D: SlotDevice> ExpertStore<D> {
                 self.stats.far_reads += 1;
                 continue;
             }
+            self.far_missed(layer, expert)?;
             let source = ram_source(&self.ram.sets[layer], &mut self.stats, expert);
             if budget > 0 && source == Source::Ram && self.far_publish(layer, expert, true)? {
                 budget -= 1;

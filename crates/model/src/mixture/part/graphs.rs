@@ -41,8 +41,8 @@ pub(super) struct Behind {
 impl<B: MixtureGpu> Part<B> {
     /// Whether the layers of a step of `rows` rows run as recorded pieces: on CUDA, for a step
     /// that is not wide and not a pass, on a part that holds whole layers (one device, or a
-    /// split by layers), hands misses to its kernels and keeps no profile (whose marks the host
-    /// reads).
+    /// split by layers), is split at the experts of none ([`Part::splits_at_experts`]) and keeps
+    /// no profile (whose marks the host reads).
     pub(in crate::mixture) fn records_layers(&self, stream: &B::Stream, rows: u32) -> bool {
         self.use_graphs
             && !self.graphs.failed
@@ -52,7 +52,7 @@ impl<B: MixtureGpu> Part<B> {
             && self.role == Role::Whole
             && self.peers.is_empty()
             && self.pass_record().is_none()
-            && !self.splits_at_experts()
+            && (0..self.n_layers()).all(|i| !self.splits_at_experts(i))
     }
 
     /// The pieces the layers are recorded in: 1, 2, 4 and then 8 layers, so that the device

@@ -8,7 +8,8 @@ mod expert_rig;
 use std::time::{Duration, Instant};
 
 use ares_cuda::{MAX_BATCH, RouteGroup};
-use expert_rig::{LAYERS, LENS, Rig, byte, recent_first, rig_in_ram};
+use ares_runtime::expert_store::{FillOrder, FillPace};
+use expert_rig::{EXPERTS, LAYERS, LENS, Rig, byte, recent_first, rig_in_ram};
 
 /// The groups of a decode step of one row that picks `experts`.
 fn groups(experts: &[u32]) -> Vec<RouteGroup> {
@@ -269,4 +270,80 @@ fn a_layer_of_few_ram_slots_uploads_what_its_records_cannot_hold() {
     assert_step_ends(&mut rig, 2, &[0, 1, 2, 3, 8, 9]);
     let stats = rig.store.take_stats();
     assert!(stats.uploads > 0, "{stats:?}");
+}
+
+/// Which layers of the running step are complete.
+fn complete(rig: &Rig) -> Vec<bool> {
+    (0..LAYERS).map(|layer| rig.store.is_complete(layer)).collect()
+}
+
+#[test]
+fn a_layer_with_every_expert_in_a_tier_is_complete_and_its_records_miss_nothing() {
+    // Two experts of a layer in VRAM and a place for every one in RAM: the others leave the two
+    // slots free that the reserve keeps.
+    let mut rig = rig_in_ram(3, u64::from(EXPERTS), None, recent_first);
+    let first: Vec<(usize, Vec<u32>)> = (0..LAYERS).map(|layer| (layer, vec![0, 1])).collect();
+    let mut fill = rig.store.plan_listed_fill(&first, FillOrder::File);
+    while !fill.is_done() {
+        rig.store.advance_fill(&mut fill, FillPace::START).unwrap();
+        rig.quiet();
+    }
+    rig.store.take_stats();
+    rig.store.begin_step().unwrap();
+    rig.store.end_step().unwrap();
+    assert_eq!(rig.store.take_stats().guess_reads, 0, "nobody asked for complete layers");
+    // Asked for, the first step finds none and has what no tier holds read behind its own reads.
+    rig.store.watch_complete_layers(true);
+    let mut steps = 0;
+    loop {
+        rig.store.begin_step().unwrap();
+        let found = complete(&rig);
+        if steps == 0 {
+            assert!(found.iter().all(|c| !c), "{found:?}");
+        }
+        rig.store.poll().unwrap();
+        rig.settle();
+        if found.iter().all(|c| *c) {
+            break;
+        }
+        rig.store.end_step().unwrap();
+        rig.settle();
+        steps += 1;
+        assert!(steps < 20, "layers stay incomplete: {found:?}, {:?}", rig.store);
+    }
+    // Before any record of the step arrives the device has every expert.
+    for layer in 0..LAYERS {
+        for expert in 0..EXPERTS {
+            let in_vram = rig.store.device(0).entry(layer, expert) >= 0;
+            assert!(in_vram || rig.store.device(0).far_record(layer, expert).is_some());
+        }
+    }
+    rig.store.take_stats();
+    for (token, picks) in [[0, 1], [6, 7], [3, 9]].iter().enumerate() {
+        assert_eq!(complete(&rig), [true; LAYERS], "{token}");
+        assert_eq!(route(&mut rig, token as u32, picks), 0);
+        rig.settle();
+        rig.store.end_step().unwrap();
+        assert!(!rig.store.is_complete(0), "only in a step");
+        rig.settle();
+        rig.store.begin_step().unwrap();
+    }
+    let stats = rig.store.take_stats();
+    assert_eq!((stats.uploads, stats.miss_from_disk), (0, 0), "{stats:?}");
+}
+
+#[test]
+fn a_layer_whose_tiers_lack_the_room_for_all_experts_is_not_read_full() {
+    let mut rig = rig_in_ram(3, 4, None, recent_first);
+    rig.store.watch_complete_layers(true);
+    for token in 0..3 {
+        rig.store.begin_step().unwrap();
+        assert_eq!(complete(&rig), [false; LAYERS]);
+        route(&mut rig, token, &[0, 1]);
+        rig.settle();
+        rig.store.end_step().unwrap();
+        rig.settle();
+    }
+    let stats = rig.store.take_stats();
+    assert_eq!(stats.guess_reads, 0, "{stats:?}");
 }

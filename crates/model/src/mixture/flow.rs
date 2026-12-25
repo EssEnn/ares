@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use ares_api::ExpertStats;
 use ares_core::units::Bytes;
-use ares_gpu::DevicePtr;
+use ares_gpu::{DevicePtr, MAX_BATCH};
 use ares_runtime::expert_store::PoolSeat;
 use ares_runtime::vram::{VramHeld, VramUser};
 use ares_runtime::{DropLatch, Kept, ModelError, PinnedRam, RecordView, SequenceFault};
@@ -217,8 +217,10 @@ pub(super) struct Flow<B: MixtureGpu = Cuda> {
     /// wait for the other part's ([`Flow::release_waiters`]), while the part is
     /// open.
     pub(super) exits: Vec<Mutex<Option<Exit<B>>>>,
-    /// Where the host's time went.
+    /// Where the host's time went, and the layers of split steps that were enqueued without a
+    /// wait for the host ([`Flow::look_ahead`]).
     pub(super) host: HostClock,
+    pub(super) layers_ahead: AtomicU64,
     /// Says when everything above has been dropped: the slots in VRAM, the RAM tier and the
     /// far pools. It stays the last field.
     pub(super) gone: DropLatch,
@@ -377,6 +379,7 @@ impl<B: MixtureGpu> Flow<B> {
             vram_seen: Mutex::new(Vec::new()),
             exits: (0..parts).map(|_| Mutex::new(None)).collect(),
             host: HostClock::default(),
+            layers_ahead: AtomicU64::new(0),
             gone: DropLatch::new(),
         }
     }
@@ -1022,6 +1025,28 @@ impl<B: MixtureGpu> Flow<B> {
         self.enqueued[index].store(layers, Ordering::Release);
     }
 
+    /// The step just begun on `part` (the `index`-th) enqueues the layers that need nothing of
+    /// the host without splitting at their experts, where the steps are split there and were
+    /// asked to run ahead (`ares_gpu::run_split_steps_ahead`).
+    pub(super) fn look_ahead(
+        &self,
+        part: &mut Part<B>,
+        index: usize,
+        rows: u32,
+        stream: &B::Stream,
+    ) -> Result<(), ModelError> {
+        let asked = B::READS_IN_RAM && ares_gpu::split_steps_run_ahead();
+        let complete = if asked && rows <= MAX_BATCH && part.may_run_ahead() {
+            self.lock_feed().complete_layers(index, part.n_layers(), stream)?
+        } else {
+            Vec::new()
+        };
+        let ahead = complete.iter().filter(|complete| **complete).count();
+        self.layers_ahead.fetch_add(ahead as u64, Ordering::Relaxed);
+        part.run_ahead(complete);
+        Ok(())
+    }
+
     /// Enqueues layer `i` of `part` (the `index`-th) once the part is no more than
     /// [`LEAD_LAYERS`] ahead of the route records the store has handled.
     pub(super) fn enqueue_layer(
@@ -1033,7 +1058,7 @@ impl<B: MixtureGpu> Flow<B> {
     ) -> Result<(), ModelError> {
         self.throttle(index)?;
         let began = Instant::now();
-        let held = if part.splits_at_experts() {
+        let held = if part.splits_at_experts(i) {
             part.enqueue_layer_held(env, i)?
         } else {
             part.enqueue_layer(env, i)?;

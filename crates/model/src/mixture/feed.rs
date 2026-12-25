@@ -1218,6 +1218,24 @@ impl<B: MixtureGpu> Feed<B> {
         Ok(true)
     }
 
+    /// Which of the `layers` layers of part `index` need nothing of the host in the step just
+    /// begun ([`ExpertStore::is_complete`]); where any does, work enqueued on `stream` from now
+    /// on waits for what the store has enqueued so far, which such a layer rests on.
+    pub(super) fn complete_layers(
+        &mut self,
+        index: usize,
+        layers: usize,
+        stream: &B::Stream,
+    ) -> Result<Vec<bool>, Error> {
+        let at = |i: usize| self.layout.store_layer(index, self.firsts[index] + i);
+        let complete: Vec<bool> = (0..layers).map(|i| self.store.is_complete(at(i))).collect();
+        if let Some(i) = complete.iter().position(|complete| *complete) {
+            let (device, _) = self.store.place(at(i));
+            self.store.device_mut(device).hand_over(stream)?;
+        }
+        Ok(complete)
+    }
+
     /// Layers of part `index` up to `followed` have been handled by [`Misses`], which found
     /// `stats`.
     pub(super) fn layer_done(
@@ -1445,6 +1463,9 @@ pub(super) fn decide_in_ram<B: MixtureGpu>(
         };
         if on {
             store.read_in_ram(d, true)?;
+            if device.expert_handoff() != ares_gpu::ExpertHandoff::Device {
+                store.watch_complete_layers(ares_gpu::split_steps_run_ahead());
+            }
         }
     }
     Ok(lines)

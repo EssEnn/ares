@@ -105,6 +105,14 @@ slowly and by heat. Misses are served by the CPU or over the link, whichever end
     launched behind it, as in its steps, and an expert served so is never priced below its upload.
     Only a device that reads so gets the tables in its kernels. Strata serves misses the same way (q4_lite: a pointer per
     expert into VRAM or page-locked host memory).
+  - *Complete layers* (`ExpertStore::is_complete`, only with `ARES_TEST_HIP_AHEAD=1`). Where a
+    step is split at the experts, a layer of which every expert is in a slot or published when the
+    step begins needs no split: it is enqueued without a wait for the host, once the step's stream
+    waits for what the store enqueued before the step (`Flow::look_ahead`). Until the step has
+    passed the layer, its tables stay as they were: a promotion that lands meanwhile gets its entry
+    afterwards. Experts without heat are in no tier after a fill, so the store reads them into
+    layers whose tiers have the room for all of theirs. A record that names a pick outside both
+    tiers there ends the step with an error, since the kernels may have run without it.
 - *A miss* otherwise goes to the CPU or over the link, per layer and step, by measured costs
   (`CostModel`: a CPU job by the layer's expert types and pairs, timed at load and by every job;
   an upload by device, timed by every upload), so that the later of the two ends first. On a

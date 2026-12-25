@@ -1310,6 +1310,7 @@ impl<D: SlotDevice> ExpertStore<D> {
         // What the RAM tier took in between the steps (a fill, the copies down of the step
         // before) is read where it lies from this step on.
         self.far_settle()?;
+        self.far_find_complete();
         self.in_step = true;
         self.step_began = Some(Instant::now());
         self.phase.fill(Phase::Ahead);

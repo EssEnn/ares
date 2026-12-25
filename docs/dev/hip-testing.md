@@ -165,7 +165,10 @@ one thing; each is set in front of the command of step 4 or 5, and a server with
 
 | Switch | What it changes |
 | --- | --- |
-| `ARES_TEST_HIP_GRAPHS=1` | step 4, a dense model: a step is one recorded HIP graph and not a launch a kernel. Are the answers the same, and is decode (`eval time`) faster? |
+| `ARES_TEST_HIP_GRAPHS=1` | step 4, a dense model: a step is one recorded HIP graph and not a launch a kernel. Are the answers the same, and is decode (`eval time`) faster? On the RX 9070 XT the 0.8B decoded 7 to 10 % faster with the same answers |
+| `ARES_TEST_READ_IN_RAM=never` | step 5: experts in RAM are uploaded or computed by the CPU, and not read by the card where they lie. `always` reads them there whatever the load measured |
+| `ARES_TEST_HIP_AHEAD=1` | step 5: a layer whose every expert is in VRAM or in RAM is enqueued without waiting for the host |
+| `ARES_TEST_HIP_AHEAD=1 ARES_TEST_HIP_GRAPHS=1` | step 5: the same, and a step all of whose layers are so is recorded as HIP graphs |
 | `ARES_TEST_HIP_READ_ONE=1` | step 5: the mixers read in one launch. The step may hang: last, if at all |
 
 ## What a failure would tell

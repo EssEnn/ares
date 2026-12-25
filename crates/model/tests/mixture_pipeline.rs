@@ -279,18 +279,20 @@ fn where_an_expert_lies_changes_no_bit() {
 
 fn experts_change_nothing<D: TestDevice<Gpu: MixtureGpu>>(model: &Model, placement: Placement) {
     let tokens = model.tokens(56, 29);
-    let run = |experts| with_session::<D, _>(model, placement, experts, |s| read(s, &tokens));
-    let (want, _) = run(Experts::Vram);
+    let run = |experts| {
+        with_session::<D, _>(model, placement, experts, |s| (read(s, &tokens), s.layers_ahead()))
+    };
+    let ((want, _), _) = run(Experts::Vram);
     for experts in [Experts::Uploaded, Experts::InRam, Experts::Drive, Experts::InSmallRam] {
         // Vulkan's kernels read no expert beyond the slots (#214).
         if matches!(experts, Experts::InRam | Experts::InSmallRam) && !D::TENSOR_SPLIT {
             continue;
         }
-        let (got, stats) = run(experts);
+        let ((got, ahead), stats) = run(experts);
         let what = format!("{}, {} {placement:?}, {experts:?}", model.label, D::Gpu::NAME);
         eprintln!(
             "RES {what}: {} of {} picks had no slot, {} uploads, {} read in RAM, \
-             {} of them given way in a step",
+             {} of them given way in a step, {ahead} layers ahead of the host",
             stats.picks - stats.hits,
             stats.picks,
             stats.uploads,
@@ -299,7 +301,13 @@ fn experts_change_nothing<D: TestDevice<Gpu: MixtureGpu>>(model: &Model, placeme
         );
         assert!(stats.picks - stats.hits > 50, "{what}: the run was to miss experts: {stats:?}");
         match experts {
-            Experts::InRam => assert!(stats.far_reads > 50 && stats.uploads == 0, "{stats:?}"),
+            Experts::InRam => {
+                assert!(stats.far_reads > 50 && stats.uploads == 0, "{stats:?}");
+                // A device whose steps are split, asked to run ahead (`common::enabled`).
+                let split = placement != Placement::Shared
+                    && std::env::var_os("ARES_TEST_SPLIT_EXPERTS").is_some();
+                assert_eq!(split && ares_gpu::split_steps_run_ahead(), ahead > 0, "{what}");
+            }
             Experts::InSmallRam => {
                 assert!(stats.far_reads > 0 && stats.far_withdrawn_in_step > 0, "{stats:?}");
             }

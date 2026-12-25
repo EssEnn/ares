@@ -671,6 +671,9 @@ pub struct Part<B: MixtureGpu = Cuda> {
     /// The routed experts of a decode layer, enqueued up to their launch and held there
     /// ([`Part::enqueue_layer_held`]): the layer's index and its weights.
     held: Option<(usize, MoeW)>,
+    /// The layers of the running step that are not split at their experts
+    /// ([`Part::run_ahead`]).
+    ahead: Vec<bool>,
     /// The instances of the decode layers' pieces recorded as CUDA graphs (`part/graphs.rs`).
     graphs: StepGraphs<usize>,
     /// Whether decode steps record their layers ([`Part::set_graphs`]).
@@ -1202,6 +1205,7 @@ impl<B: MixtureGpu> Part<B> {
             plan: None,
             pending: None,
             held: None,
+            ahead: Vec::new(),
             graphs: StepGraphs::default(),
             use_graphs: true,
             lora_step: std::cell::Cell::new(None),
@@ -3057,8 +3061,26 @@ impl<B: MixtureGpu> Part<B> {
     /// wait for a missing expert inside a step (`ares_gpu::Device::expert_handoff` other than
     /// `Device`, #214). A device whose handoff is `Gate` (unified memory) splits too until the
     /// gate is built.
-    pub(super) fn splits_at_experts(&self) -> bool {
+    pub(super) fn splits_steps(&self) -> bool {
         self.device.expert_handoff() != ares_gpu::ExpertHandoff::Device
+    }
+
+    /// Whether the running step is split at the experts of layer `i`: where the part splits its
+    /// steps ([`Part::splits_steps`]) and the layer may need the host ([`Part::run_ahead`]).
+    pub(super) fn splits_at_experts(&self, i: usize) -> bool {
+        self.splits_steps() && !self.ahead.get(i).copied().unwrap_or(false)
+    }
+
+    /// Whether the part's steps are split at the experts and each layer's are all its own: the
+    /// steps that may run ahead ([`Part::run_ahead`]).
+    pub(super) fn may_run_ahead(&self) -> bool {
+        self.splits_steps() && self.role == Role::Whole && self.peers.is_empty()
+    }
+
+    /// The layers of the step just begun that find every expert without the host, a flag each:
+    /// they are enqueued whole ([`Flow::look_ahead`](super::flow::Flow::look_ahead)). Empty: none.
+    pub(super) fn run_ahead(&mut self, layers: Vec<bool>) {
+        self.ahead = layers;
     }
 
     /// The routed experts [`Part::enqueue_layer_held`] held, now.
