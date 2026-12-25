@@ -29,7 +29,7 @@ use ares_cuda::{
 };
 use ares_gguf::Gguf;
 use ares_gpu::GpuDevice;
-use ares_model::qwen4exp::device::{
+use ares_model::mixture::{
     IndexerOut, LayerOut, MixtureGpu, ModelOptions, Options, PHASES, Phase, Probe, Profile,
     PruneSetup, RoleMemory, Rows, Session, SessionOptions, Spread, Wanted, near_price,
 };
@@ -624,7 +624,7 @@ fn the_second_devices_role_is_timed_at_load() {
     let tensor = session.placement().tensor.clone().expect("both devices on every layer");
     assert_eq!(tensor.route, route);
     let trial = session.placement().trial.clone().expect("the roles were timed");
-    let choice = |t: &ares_model::qwen4exp::device::RoleTime| t.choice.clone().unwrap();
+    let choice = |t: &ares_model::mixture::RoleTime| t.choice.clone().unwrap();
     for time in &trial.times {
         eprintln!(
             "  core share {:.3}, the shared expert on the {}: decode {:.3} ms, a step of {} rows \
@@ -761,7 +761,7 @@ fn three_devices_are_placed_by_a_trial_and_every_split_gives_the_same_tokens() {
     let placement = placed.placement().clone();
     drop(placed);
     let trial = placement.trial.clone().expect("three devices are timed");
-    let label = |choice: &Option<ares_model::qwen4exp::device::TensorChoice>| match choice {
+    let label = |choice: &Option<ares_model::mixture::TensorChoice>| match choice {
         None => "by layers".to_owned(),
         Some(c) => format!(
             "mixer {}, core share {:.3}, workers {:?}, shared expert on the {}",

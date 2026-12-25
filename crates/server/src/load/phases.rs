@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ares_gpu::GpuDevice;
-use ares_model::qwen4exp::device::MixtureGpu;
+use ares_model::mixture::MixtureGpu;
 use ares_runtime::{Backend, Model, Runtime};
 
 use super::devices::{Devices, Held};

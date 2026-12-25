@@ -324,7 +324,7 @@ impl Loaded {
 
     /// The unload waits for these, by name, before it counts what came back: parts of the model
     /// that hold memory and that other threads can hold a moment longer than the runtime
-    /// (`Qwen4Exp::gone`).
+    /// (`Mixture::gone`).
     pub(crate) fn waiting_for(mut self, gone: Vec<(&'static str, DropWatch)>) -> Self {
         self.gone = gone;
         self

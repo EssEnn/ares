@@ -406,7 +406,7 @@ fn a_file_of_the_forks_names_is_a_block_only_as_the_layer_after_the_models() {
 /// layers to the drafters.
 #[test]
 fn a_split_by_layers_counts_the_drafters_on_the_device_with_the_head() {
-    use ares_model::qwen4exp::device::{DeviceMemory, Options, Placement};
+    use ares_model::mixture::{DeviceMemory, Options, Placement};
     use ares_model::qwen4exp::synthetic::Shape;
     // A shape whose experts the device's kernels take (as the runtime's tests make it).
     let shape = Shape {

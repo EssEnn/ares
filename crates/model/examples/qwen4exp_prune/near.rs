@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use ares_cuda::{ExpertShape, RouteRecord};
 use ares_gguf::Gguf;
-use ares_model::qwen4exp::device::profile_key;
+use ares_model::mixture::profile_key;
 use ares_model::qwen4exp::weights::Moe;
 use ares_model::qwen4exp::{Config, Weights};
 use ares_runtime::expert_store::cpu::{CpuExpert, Features, LayerJob, act_bytes};

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use ares_core::GgmlType;
 use ares_gguf::{Gguf, GgufBuilder};
-use ares_model::qwen4exp::device::{Session, SessionOptions};
+use ares_model::mixture::{Session, SessionOptions};
 use ares_model::qwen4exp::synthetic::{Layout, Shape, Synthetic, Types};
 use ares_model::qwen4exp::weights::FeedForwardWeights;
 use ares_model::qwen4exp::{

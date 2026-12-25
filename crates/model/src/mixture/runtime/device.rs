@@ -17,7 +17,7 @@ use super::super::misses::SpanPicks;
 use super::super::mtp::MtpBlock;
 use super::super::part::{Part, StepEnv};
 use super::super::resume::Resume;
-use super::Qwen4Exp;
+use super::Mixture;
 use super::pass::PassRun;
 use crate::blocks::mtp::MtpStep;
 use crate::blocks::rows::{self, HostTable};
@@ -28,7 +28,7 @@ use crate::vision::TowerAt;
 use ares_gpu::Cuda;
 
 /// A part behind the runtime's interface.
-pub(super) struct Qwen4ExpDevice<B: MixtureGpu = Cuda> {
+pub(super) struct MixtureDevice<B: MixtureGpu = Cuda> {
     /// The image tower, on the part that runs it.
     pub(super) tower: Option<TowerAt<B>>,
     pub(super) index: usize,
@@ -88,13 +88,13 @@ pub(super) struct Qwen4ExpDevice<B: MixtureGpu = Cuda> {
     pub(super) faults: Vec<SequenceFault>,
 }
 
-impl<B: MixtureGpu> Qwen4ExpDevice<B> {
+impl<B: MixtureGpu> MixtureDevice<B> {
     /// The part of device `index` of `model`, opened: its routing, the flow the
     /// device threads share, its checkpoints, and what of the image tower and
     /// the drafters it holds.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        model: &Qwen4Exp<B>,
+        model: &Mixture<B>,
         index: usize,
         part: Part<B>,
         flow: Arc<Flow<B>>,
@@ -156,20 +156,20 @@ impl<B: MixtureGpu> Qwen4ExpDevice<B> {
     }
 }
 
-impl<B: MixtureGpu> std::fmt::Debug for Qwen4ExpDevice<B> {
+impl<B: MixtureGpu> std::fmt::Debug for MixtureDevice<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Qwen4ExpDevice").field("index", &self.index).finish_non_exhaustive()
+        f.debug_struct("MixtureDevice").field("index", &self.index).finish_non_exhaustive()
     }
 }
 
-impl<B: MixtureGpu> Drop for Qwen4ExpDevice<B> {
+impl<B: MixtureGpu> Drop for MixtureDevice<B> {
     fn drop(&mut self) {
         // The flags go with the part: no thread writes them from here on.
         self.flow.close_exit(self.index);
     }
 }
 
-impl<B: MixtureGpu> Qwen4ExpDevice<B> {
+impl<B: MixtureGpu> MixtureDevice<B> {
     /// The kernels of this part that wait for the other part's can be let go from now on
     /// ([`Flow::drain`]).
     pub(super) fn open_exit(&self, device: &B::Device) -> Result<(), ModelError> {
@@ -524,7 +524,7 @@ impl<B: MixtureGpu> Qwen4ExpDevice<B> {
     }
 }
 
-impl<B: MixtureGpu> Settle<StepContext<'_, B>> for Qwen4ExpDevice<B> {
+impl<B: MixtureGpu> Settle<StepContext<'_, B>> for MixtureDevice<B> {
     fn commit(&mut self, step: &StepContext<'_, B>) -> Result<(), ModelError> {
         // The draft windows of the step before: how many rows count.
         if !self.part.has_deferred() {
@@ -604,7 +604,7 @@ impl<B: MixtureGpu> Settle<StepContext<'_, B>> for Qwen4ExpDevice<B> {
     }
 }
 
-impl<B: MixtureGpu> DeviceModel<B> for Qwen4ExpDevice<B> {
+impl<B: MixtureGpu> DeviceModel<B> for MixtureDevice<B> {
     fn logit_tokens(&self) -> DevicePtr {
         self.part.head_tokens()
     }

@@ -14,7 +14,7 @@
 //! time. So the plan is where the layers go (a range per device, or both
 //! devices on every layer), how much context costs slots, and how much of the
 //! RAM limit the tier takes. The model places itself on the devices and
-//! measures what it must (`ares_model::qwen4exp::device::place`).
+//! measures what it must (`ares_model::mixture::place`).
 
 mod tiers;
 mod value;
@@ -33,9 +33,9 @@ use ares_gpu::GpuDevice;
 use ares_model::dflash::LayoutLoad;
 use ares_model::mixture::placement::{DevicePlan, READ_ROUNDS, layer_bounds};
 use ares_model::mixture::{AwayReport, PartReport};
-use ares_model::qwen4exp::device::{
-    DeviceMemory, MixtureGpu, ModelOptions, MtpWindow, OpenError, Options, Placement, PruneSetup,
-    Qwen4Exp, RoleMemory, Spread, TensorChoice, away_bytes, batch_rows, drafter_bytes, memory_of,
+use ares_model::mixture::{
+    DeviceMemory, Mixture, MixtureGpu, ModelOptions, MtpWindow, OpenError, Options, Placement,
+    PruneSetup, RoleMemory, Spread, TensorChoice, away_bytes, batch_rows, drafter_bytes, memory_of,
     mtp_page_bytes, near_price, page_parts, page_parts_for, place, place_for, profile_key,
     reads_layer_by_layer, slot_floors, step_rows, step_rows_for, tier_want, window_price,
 };
@@ -342,7 +342,7 @@ impl Pipeline for MixtureLoad<'_> {
             options.name.clone().unwrap_or_else(|| crate::preset::id_of_file(&options.model));
         let tokenizer = Tokenizer::from_gguf(&gguf).map_err(model_error)?;
         let (chat, template) = chat_options(options, &tokenizer)?;
-        let model = Qwen4Exp::new(gguf, tokenizer, name.clone(), &devices, opts, longest)
+        let model = Mixture::new(gguf, tokenizer, name.clone(), &devices, opts, longest)
             .map_err(model_error)?
             .with_chat_options(chat)
             .with_stop(stop.clone());
@@ -401,11 +401,11 @@ struct MixturePlaced<'a, B> {
 }
 
 impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
-    type Model = Qwen4Exp<B>;
+    type Model = Mixture<B>;
 
     const WARMS_UP: bool = true;
 
-    fn budget(&mut self, model: &Arc<Qwen4Exp<B>>) -> Result<(Budget, Engine), LoadError> {
+    fn budget(&mut self, model: &Arc<Mixture<B>>) -> Result<(Budget, Engine), LoadError> {
         // Host RAM: the step buffers of the devices and the parts' first; the tier of experts
         // takes the rest, as far as the experts that VRAM has no slot for can use it, and the
         // prompt cache in RAM what the tier leaves, and the room of the conversations that spare
@@ -439,7 +439,7 @@ impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
         Ok((budget, engine))
     }
 
-    fn started(&mut self, model: &Arc<Qwen4Exp<B>>) {
+    fn started(&mut self, model: &Arc<Mixture<B>>) {
         super::devices::log_pipelines(&self.held);
         let (own_rows, max_rows, pass_rows) = self.rows;
         log_steps_taken(model, own_rows, max_rows, pass_rows);
@@ -454,7 +454,7 @@ impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
         }
     }
 
-    fn warm_up(&mut self, runtime: &Runtime, model: &Arc<Qwen4Exp<B>>) -> Result<(), LoadError> {
+    fn warm_up(&mut self, runtime: &Runtime, model: &Arc<Mixture<B>>) -> Result<(), LoadError> {
         fill_tiers(runtime, model, &self.name, self.stop)
     }
 
@@ -462,14 +462,14 @@ impl<B: MixtureGpu> Placed for MixturePlaced<'_, B> {
         self.stop.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn prices(&mut self, runtime: &Runtime, model: &Arc<Qwen4Exp<B>>) -> Result<(), LoadError> {
+    fn prices(&mut self, runtime: &Runtime, model: &Arc<Mixture<B>>) -> Result<(), LoadError> {
         tiers::measure_prices(runtime, model)
     }
 
     fn log(
         self,
         runtime: Runtime,
-        model: &Arc<Qwen4Exp<B>>,
+        model: &Arc<Mixture<B>>,
         budget: &Budget,
     ) -> Result<Loaded, LoadError> {
         let (context, longest) = (&self.context, self.longest);
@@ -671,12 +671,12 @@ impl Asked {
     /// projector, whose tower runs on device `tower_at` of `held`.
     fn attach<B: MixtureGpu>(
         self,
-        mut model: Qwen4Exp<B>,
+        mut model: Mixture<B>,
         options: &LoadOptions,
         held: &[Held],
         tower_at: Option<usize>,
         draft: Option<&B::Device>,
-    ) -> Result<Qwen4Exp<B>, LoadError> {
+    ) -> Result<Mixture<B>, LoadError> {
         if let Some(dir) = profile_dir(options) {
             model = model.with_usage_profile(&dir, Arc::new(|line| tracing::warn!("{line}")));
         }
@@ -2342,7 +2342,7 @@ fn log_drafting(asked: &Asked, draft: Option<&Held>) {
 /// `pass_rows` of a pass, 0 for none). Nothing when it is what the plan's
 /// line said.
 fn log_steps_taken<B: MixtureGpu>(
-    model: &Qwen4Exp<B>,
+    model: &Mixture<B>,
     own_rows: u32,
     max_rows: u32,
     pass_rows: u32,
@@ -2429,7 +2429,7 @@ fn log_drafter_layouts(beside: u32, away: Option<&AwayReport>, load: &LayoutLoad
 /// slots of experts and the MTP block; starts the threads that log, while
 /// the model is served, what its reads and its MTP block do.
 fn log_taken<B: MixtureGpu>(
-    model: &Arc<Qwen4Exp<B>>,
+    model: &Arc<Mixture<B>>,
     config: &Config,
     held: &[Held],
     parallel: u32,

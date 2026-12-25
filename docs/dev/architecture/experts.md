@@ -21,7 +21,7 @@ tiers start empty and the first texts wait for the drive.
 - **The price measurement** (`Model::measuring`, while the runtime measures the price of a step)
   learns nothing: its steps neither feed nor age the heat (`ExpertStore::learn`), since they
   route token 0 a thousand times. The server measures after the fill below (#70).
-- **The start** (`Qwen4Exp::serving`, after the runtime's first steps and before it measures a
+- **The start** (`Mixture::serving`, after the runtime's first steps and before it measures a
   step's price): the heat becomes the profile's, and the tiers are filled from it
   (`ExpertStore::plan_fill`, `advance_fill`):
   - VRAM is made to hold every layer's hottest experts: every free slot is filled, and a member
@@ -41,7 +41,7 @@ tiers start empty and the first texts wait for the drive.
   - A filled expert is a member worth its heat, not an unused guess.
   - The store's lock is let go between turns, so the machine's watch can shrink the tier.
   - Without a profile, the start reads the warm-up text, writes the profile at once and fills
-    from the heat the warm-up left (`Qwen4Exp::fill_from_heat`). The warm-up is cut after
+    from the heat the warm-up left (`Mixture::fill_from_heat`). The warm-up is cut after
     120 s (`WARM_UP_BOUND` in `crates/server/src/load/mixture/tiers.rs`): it is there to learn
     which experts a text uses, and its steps wait for the drive at nearly every layer, which on
     a slow drive (or where a prompt is read 8 rows a step) took minutes (#345). It logs a line when it

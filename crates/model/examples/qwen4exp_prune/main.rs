@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use ares_cuda::{Device, Prune, PruneRule, PruneWeights, RouteRecord, Wait};
 use ares_gguf::Gguf;
-use ares_model::qwen4exp::device::{
+use ares_model::mixture::{
     ModelOptions, Options, PruneSetup, Role, Rows, Session, SessionOptions, Spread, Wanted,
     profile_key, step_rows,
 };

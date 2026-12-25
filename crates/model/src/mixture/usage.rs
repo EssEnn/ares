@@ -25,7 +25,7 @@
 //!   and what is on its way then (two experts from the file, an upload per
 //!   device) takes its slot on its own.
 //! - **When the owner stops wanting the model** (the flag of
-//!   `Qwen4Exp::with_stop`, which a server sets when it stops): the fill at
+//!   `Mixture::with_stop`, which a server sets when it stops): the fill at
 //!   the start ends at its next turn and nothing is filled while nothing
 //!   runs; the profile is still written when the model goes.
 //!

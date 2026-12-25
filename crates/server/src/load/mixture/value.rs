@@ -4,8 +4,8 @@
 //! picked as often as any, which is the rule of the near pages before #211.
 
 use ares_core::units::Bytes;
+use ares_model::mixture::{Placement, profile_key};
 use ares_model::qwen4exp::Config;
-use ares_model::qwen4exp::device::{Placement, profile_key};
 use ares_runtime::expert_store::ExpertProfile;
 use ares_runtime::worth::{self, Ask, ExpertPrices};
 

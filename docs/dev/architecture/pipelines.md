@@ -41,7 +41,7 @@ ares-model
   dense/             the dense pipeline: Shape and Tensors (the description), Dense, placement,
                      plan, choose (measured layouts), part/ (graph, ops, tensor split, streams,
                      index, block, progress), session, harness, reference (reads the description)
-  mixture/           the mixture pipeline: Qwen4Exp<B>, placement, the tiers (feed, misses, board,
+  mixture/           the mixture pipeline: Mixture<B>, placement, the tiers (feed, misses, board,
                      usage, prune, roles, flow), part/ (pass, wide, mailbox, regions), runtime/
   qwen35/            config, weights, reference
   muse_glimmer/      config, weights, reference, the made-up models, the image tower (vision/)
@@ -57,13 +57,11 @@ ares-server
   load/mixture.rs   the mixture's load
 ```
 
-`qwen4exp::device` re-exports the mixture pipeline's types under the names callers know.
-
 ### What is shared and what is not
 
 | Concern | Dense | Mixture | Shared |
 | --- | --- | --- | --- |
-| The `Model` impl | `dense/runtime.rs` (`Dense`) | `mixture/runtime.rs` (`Qwen4Exp<B>`) | Half: `pipeline/model.rs`. Still twice: `OpenError`, `PartReport`, `with_projector`, `with_chat_options`, `reports`. The fingerprint's tag and facts are the model's |
+| The `Model` impl | `dense/runtime.rs` (`Dense`) | `mixture/runtime.rs` (`Mixture<B>`) | Half: `pipeline/model.rs`. Still twice: `OpenError`, `PartReport`, `with_projector`, `with_chat_options`, `reports`. The fingerprint's tag and facts are the model's |
 | The start of a step | `DenseDevice<B>` | `mixture/runtime/device.rs` | `pipeline/step.rs` (`settle`); `StepInputs` and drafter ids in `blocks/step.rs`. The mixture adds waits for experts and passes |
 | Placement | single, tensor split by heads and FFN units, layer split by bytes | layers per device, or every device on every layer (one mixer, N-1 workers), room left for expert slots | The cuts by shares (`cuts`, `check_shares`, `fit_shares`) |
 | The estimate before opening | `dense/plan.rs` (`Estimate`, `Footprint`) | `mixture/runtime/plan.rs` | No |

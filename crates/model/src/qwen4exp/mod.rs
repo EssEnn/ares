@@ -20,9 +20,3 @@ pub use reference::{
     SequenceState, Window,
 };
 pub use weights::{MtpWeights, Weights};
-
-/// The mixture pipeline ([`crate::mixture`]) under the name its callers know: a `qwen4exp` file
-/// with experts runs there (`docs/dev/architecture/pipelines.md`, step 10).
-pub mod device {
-    pub use crate::mixture::*;
-}

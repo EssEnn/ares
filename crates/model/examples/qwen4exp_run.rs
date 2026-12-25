@@ -117,7 +117,7 @@ use std::time::{Duration, Instant};
 
 use ares_cuda::{CacheFormat, Device, KeyFormat, Wait};
 use ares_gguf::Gguf;
-use ares_model::qwen4exp::device::{
+use ares_model::mixture::{
     DeviceMemory, InRam, ModelOptions, Options, PHASES, Placement, Profile, Rows, Session,
     SessionOptions, Spread, TensorChoice, Wanted, read_time,
 };

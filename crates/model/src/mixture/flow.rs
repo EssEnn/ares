@@ -389,7 +389,7 @@ impl<B: MixtureGpu> Flow<B> {
     /// layer that a wide step found in a slot are hits and the others are picks the store
     /// counts when it brings them (as misses, never as hits).
     /// The totals are added to under the feed lock, so that what the feed has counted and the
-    /// totals always sum to every count once (`Qwen4Exp::expert_counts` reads both).
+    /// totals always sum to every count once (`Mixture::expert_counts` reads both).
     pub(super) fn fold_wide(&self) {
         let mut feed = self.lock_feed();
         let wide = feed.take_wide();
@@ -520,7 +520,7 @@ impl<B: MixtureGpu> Flow<B> {
     /// not inside the step (see "Host memory" in `docs/dev/architecture/host-memory.md`).
     pub(super) fn before_step(&self, record: &RecordView<'_>) -> Result<(), ModelError> {
         let mut feed = self.lock_feed();
-        // The number `begin` knows the step by (see `Qwen4ExpDevice::enqueue_step`) is the
+        // The number `begin` knows the step by (see `MixtureDevice::enqueue_step`) is the
         // record's plus one.
         let mut tier = TierYield::new(&mut feed, false);
         let prepared = self.far.before_step(record, &mut tier);

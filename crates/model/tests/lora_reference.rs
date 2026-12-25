@@ -16,7 +16,7 @@ use ares_model::dense::{
     Wanted as DenseWanted,
 };
 use ares_model::lora::{LoraSet, PairKind};
-use ares_model::qwen4exp::device::{
+use ares_model::mixture::{
     ModelOptions, Options as MixOptions, Rows as MixRows, Session as MixSession, SessionOptions,
     Spread as MixSpread, Wanted as MixWanted,
 };

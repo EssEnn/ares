@@ -84,7 +84,7 @@ pub use plan::{
 use plan::{place_in, widest_rows};
 
 /// What the expert store measured of serving a miss on this machine
-/// ([`Qwen4Exp::expert_costs`]).
+/// ([`Mixture::expert_costs`]).
 #[derive(Clone, Debug, Default)]
 pub struct ExpertCosts {
     /// Per pair of types of the experts (gate and up, down): the seconds a
@@ -122,7 +122,7 @@ impl OpenError {
 }
 
 /// A `qwen4exp` model file, placed.
-pub struct Qwen4Exp<B: MixtureGpu = Cuda> {
+pub struct Mixture<B: MixtureGpu = Cuda> {
     gguf: Arc<Gguf>,
     config: Config,
     opts: ModelOptions,
@@ -161,10 +161,10 @@ pub struct Qwen4Exp<B: MixtureGpu = Cuda> {
     /// The usage profile of the experts, for a model that keeps one.
     usage: Usage<B>,
     /// Set by the model's owner when it does not want the model any more:
-    /// the fills of the tiers read nothing more ([`Qwen4Exp::with_stop`]).
+    /// the fills of the tiers read nothing more ([`Mixture::with_stop`]).
     stop: Arc<AtomicBool>,
     /// Where the lines go that the owner should hear of while the model
-    /// serves ([`Qwen4Exp::with_log`]).
+    /// serves ([`Mixture::with_log`]).
     log: Option<Log>,
     /// The token embedding table where the file is mapped (`blocks/rows.rs`).
     rows: Arc<HostTable>,
@@ -191,9 +191,9 @@ pub struct Qwen4Exp<B: MixtureGpu = Cuda> {
     gone: DropLatch,
 }
 
-impl<B: MixtureGpu> std::fmt::Debug for Qwen4Exp<B> {
+impl<B: MixtureGpu> std::fmt::Debug for Mixture<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Qwen4Exp")
+        f.debug_struct("Mixture")
             .field("name", &self.text.name)
             .field("devices", &self.placement.n_devices())
             .field("shared", &self.placement.tensor.is_some())
@@ -201,7 +201,7 @@ impl<B: MixtureGpu> std::fmt::Debug for Qwen4Exp<B> {
     }
 }
 
-/// What a part measured of its layers ([`Qwen4Exp::pass_stage_costs`]), in nanoseconds.
+/// What a part measured of its layers ([`Mixture::pass_stage_costs`]), in nanoseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StageReport {
     /// A row of a layer, without the wait for experts, in the passes read so far.
@@ -212,7 +212,7 @@ pub struct StageReport {
     pub group_wait: Option<f64>,
 }
 
-impl<B: MixtureGpu> Qwen4Exp<B> {
+impl<B: MixtureGpu> Mixture<B> {
     /// Reads the configuration of `gguf` and decides the placement on
     /// `devices`. `tokenizer` is the model's (`Tokenizer::from_gguf`);
     /// `context` is the longest sequence the model is served with
@@ -423,7 +423,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
     }
 
     /// Ends the fills of the tiers once `stop` is set: the fill at the start
-    /// ([`Qwen4Exp::serving`], [`Qwen4Exp::fill_from_heat`]) returns at its
+    /// ([`Mixture::serving`], [`Mixture::fill_from_heat`]) returns at its
     /// next turn with what it brought, and the empty slots are no longer
     /// filled while nothing runs. For an owner that may stop wanting the
     /// model while its tiers fill (a server that stops). Before the runtime
@@ -435,7 +435,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
 
     /// Keeps the usage profile of the model's experts in `dir` (see
     /// `usage.rs`): a profile that is there for this model file fills the
-    /// tiers when the engine begins to serve ([`Qwen4Exp::serving`]), and the
+    /// tiers when the engine begins to serve ([`Mixture::serving`]), and the
     /// profile is written while the engine serves and when the model is
     /// dropped. `log` gets what the owner should hear of (a profile that
     /// cannot be written). Before the runtime opens the parts.
@@ -874,7 +874,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
     }
 }
 
-impl<B: MixtureGpu> Qwen4Exp<B> {
+impl<B: MixtureGpu> Mixture<B> {
     /// Whether the model on `devices` devices reads a prompt wider than the parts' own
     /// scratch layer by layer: asked for, with micro-batches the many-row kernels take, K and
     /// V without an exact pool (whose tiles convert per step for every layer at once), no
@@ -936,7 +936,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
     }
 }
 
-impl<B: MixtureGpu> Model for Qwen4Exp<B> {
+impl<B: MixtureGpu> Model for Mixture<B> {
     text_half!();
 
     fn vocab(&self) -> u32 {
@@ -1206,7 +1206,7 @@ impl<B: MixtureGpu> Model for Qwen4Exp<B> {
     }
 }
 
-impl<B: MixtureGpu> Qwen4Exp<B> {
+impl<B: MixtureGpu> Mixture<B> {
     /// Records the pairs one part bound, and once every part has opened checks that every
     /// adapter pair was bound somewhere and drops the host's dequantized copies.
     pub(super) fn note_lora_part(&self, part: &Part<B>) -> Result<(), ModelError> {

@@ -31,8 +31,8 @@ use super::super::part::{ExpertAt, Frame, Options, Part, PartShape, PassSizes, P
 use super::super::placement::PartPlan;
 use super::super::prune::PruneMask;
 use super::super::resume::Resume;
-use super::device::Qwen4ExpDevice;
-use super::{Qwen4Exp, pass, widest_rows};
+use super::device::MixtureDevice;
+use super::{Mixture, pass, widest_rows};
 use crate::blocks::far::{FarPool, FarPools, FarTotals};
 use crate::mixture::backend::prelude::*;
 use crate::pipeline::away::{Away, AwayReport, DraftHead};
@@ -144,7 +144,7 @@ struct PlanBox {
     ram_start: u64,
 }
 
-impl<B: MixtureGpu> Qwen4Exp<B> {
+impl<B: MixtureGpu> Mixture<B> {
     /// Opens the part of the device thread `cx` is of, the parts of the other
     /// devices at the same time on their threads.
     pub(super) fn open_part(
@@ -324,7 +324,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
         let picks = (flow.pass_rows > 0 && routing.mixer.is_none())
             .then(|| SpanPicks::new(cx.device, flow.pass_rows, flow.top_k).map(Arc::new))
             .transpose()?;
-        let mut device = Qwen4ExpDevice::new(
+        let mut device = MixtureDevice::new(
             self,
             index,
             part,

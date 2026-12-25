@@ -4,7 +4,7 @@
 //!
 //! The store is owned by one thread at a time. [`Session`](super::Session)
 //! drives it from its own thread; the runtime's device threads of
-//! [`Qwen4Exp`](super::Qwen4Exp) share it behind a lock that none of them
+//! [`Mixture`](super::Mixture) share it behind a lock that none of them
 //! waits for in a step.
 
 use std::collections::{HashMap, VecDeque};

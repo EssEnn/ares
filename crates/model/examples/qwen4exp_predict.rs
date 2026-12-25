@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use ares_cuda::{Device, Wait};
 use ares_gguf::Gguf;
-use ares_model::qwen4exp::device::{
+use ares_model::mixture::{
     LayerOut, ModelOptions, Options, Probe, Rows, Session, SessionOptions, Wanted,
 };
 use ares_model::qwen4exp::{Config, Reference, Weights};
