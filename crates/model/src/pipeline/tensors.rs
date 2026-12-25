@@ -1,9 +1,9 @@
 //! The tensors of a model by role, the other half of its description beside
 //! [`Shape`](super::Shape). A role a model may lack is an `Option`: there is no second flag that
-//! could disagree. An architecture fills the table from its file (`qwen35::Weights` turns into it); the names in
-//! the file and the checks of their shapes are the architecture's. How a role is laid out on a
-//! device and cut under a split (rows by heads, columns, whole) is the pipeline's, from the
-//! role's kind (`load.rs`, `placement.rs`).
+//! could disagree. An architecture fills the table from its file (`qwen35::Weights` and
+//! `qwen4exp::Weights` turn into it); the names in the file and the checks of their shapes are the
+//! architecture's. How a role is laid out on a device and cut under a split (rows by heads,
+//! columns, whole) is the pipeline's, from the role's kind (`load.rs`, `placement.rs`).
 //!
 //! Matrices stay as the stored blocks, borrowed from the file; the small vectors (norms, the
 //! convolution, the decay's parameters) are `f32`.

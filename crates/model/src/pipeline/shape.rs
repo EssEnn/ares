@@ -1,10 +1,10 @@
 //! The shape of a model: the half of its description that is no tensor
 //! ([`Tensors`](super::Tensors) is the other). An architecture fills it from its file's
-//! metadata ([`crate::architectures`]), and the dense pipeline reads nothing else to place the
-//! model, estimate its memory, size its pages, checkpoints and scratch, and build its parts. It
-//! says what a tensor cannot say: sizes, the kind of every layer, constants. What follows from it
-//! is asked of it ([`Shape::has_experts`], [`Shape::draft_trees`], [`Shape::splits_by_tensor`])
-//! and not declared beside it.
+//! metadata ([`crate::architectures`]), and a pipeline reads nothing else to place the model,
+//! estimate its memory, size its pages, checkpoints and scratch, and build its parts. It says what
+//! a tensor cannot say: sizes, the kind of every layer, constants. What follows from it is asked
+//! of it ([`Shape::has_experts`], [`Shape::draft_trees`], [`Shape::splits_by_tensor`]) and not
+//! declared beside it.
 
 use ares_core::GgmlType;
 use ares_gpu::{CacheFormat, ENTRY_CELLS, OutputGate};
