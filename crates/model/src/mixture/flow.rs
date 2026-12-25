@@ -115,7 +115,8 @@ impl HostClock {
 }
 
 /// How the picks of the steps of few rows were served, counted since the engine started: for a
-/// line of the step profile, which says what it grew by.
+/// line of the step profile, which says what it grew by. (`cpu` holds the experts the CPU computed
+/// for wide steps too, so a line with a prompt in it can say more of them than picks.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Served {
     /// Picks that had no slot in VRAM when their route record arrived; of them those the
@@ -126,13 +127,17 @@ pub(super) struct Served {
     /// Layers of steps split at the experts that were enqueued without the split
     /// ([`Flow::look_ahead`]).
     pub(super) ahead: u64,
+    /// Layers that ran in a recorded graph ([`Flow::enqueue_piece`]).
+    pub(super) recorded: u64,
 }
 
 /// The mixture's part of a line of the step profile over `steps` steps: where the host's time
-/// of a step went, how many steps only drafted and what one took (`drafting`), and how the
-/// misses of a step were served, from `then` to `now`.
+/// of a step went, how many steps only drafted and what one took (`drafting`), how the misses of
+/// a step were served, and how many of the model's `layers` layers a step that ran them enqueued
+/// ahead of the host and as graphs, from `then` to `now`.
 pub(super) fn profile_line(
     steps: u32,
+    layers: usize,
     host: [Duration; 5],
     drafting: (u32, Duration),
     then: Served,
@@ -150,10 +155,15 @@ pub(super) fn profile_line(
          {in_place:.1} read in RAM, {:.1} uploaded, {cpu:.1} computed by the CPU",
         (misses - in_place - cpu).max(0.0)
     );
-    if now.ahead > then.ahead {
+    let (ahead, recorded) =
+        (now.ahead.saturating_sub(then.ahead), now.recorded.saturating_sub(then.recorded));
+    if ahead + recorded > 0 {
+        let ran = f64::from(steps.saturating_sub(drafting.0).max(1));
         line.push_str(&format!(
-            "; {:.1} layers a step enqueued without a wait for the host",
-            per(now.ahead, then.ahead)
+            "; of the {layers} layers a step that ran the model enqueued {:.1} without a wait for \
+             the host and {:.1} as recorded graphs",
+            ahead as f64 / ran,
+            recorded as f64 / ran
         ));
     }
     if drafting.0 > 0 {
@@ -272,9 +282,10 @@ pub(super) struct Flow<B: MixtureGpu = Cuda> {
     /// open.
     pub(super) exits: Vec<Mutex<Option<Exit<B>>>>,
     /// Where the host's time went, and the layers of split steps that were enqueued without a
-    /// wait for the host ([`Flow::look_ahead`]).
+    /// wait for the host ([`Flow::look_ahead`]), and those that ran in a recorded graph.
     pub(super) host: HostClock,
     pub(super) layers_ahead: AtomicU64,
+    pub(super) layers_recorded: AtomicU64,
     /// Says when everything above has been dropped: the slots in VRAM, the RAM tier and the
     /// far pools. It stays the last field.
     pub(super) gone: DropLatch,
@@ -434,6 +445,7 @@ impl<B: MixtureGpu> Flow<B> {
             exits: (0..parts).map(|_| Mutex::new(None)).collect(),
             host: HostClock::default(),
             layers_ahead: AtomicU64::new(0),
+            layers_recorded: AtomicU64::new(0),
             gone: DropLatch::new(),
         }
     }
@@ -792,6 +804,7 @@ impl<B: MixtureGpu> Flow<B> {
             in_place: totals.read_in_place + store.far_reads,
             cpu: totals.cpu_experts + store.cpu_experts,
             ahead: self.layers_ahead.load(Ordering::Relaxed),
+            recorded: self.layers_recorded.load(Ordering::Relaxed),
         }
     }
 
@@ -1149,7 +1162,7 @@ impl<B: MixtureGpu> Flow<B> {
     /// graph (`part/graphs.rs`), once the part is no more than [`LEAD_LAYERS`] ahead of the
     /// route records the store has handled. A piece that needs an instance of its own first
     /// lets the device run empty, serving the store: no kernel may wait for the host while an
-    /// instance is made.
+    /// instance is made. A piece with a layer the step is split at is enqueued layer by layer.
     pub(super) fn enqueue_piece(
         &self,
         part: &mut Part<B>,
@@ -1157,6 +1170,13 @@ impl<B: MixtureGpu> Flow<B> {
         env: &StepEnv<'_, B>,
         layers: std::ops::Range<usize>,
     ) -> Result<(), ModelError> {
+        if layers.clone().any(|i| part.splits_at_experts(i)) {
+            for i in layers {
+                self.enqueue_layer(part, index, env, i)?;
+                self.pump()?;
+            }
+            return Ok(());
+        }
         self.throttle(index)?;
         let began = Instant::now();
         let mut idle = Duration::ZERO;
@@ -1169,6 +1189,7 @@ impl<B: MixtureGpu> Flow<B> {
         })?;
         HostClock::add(&self.host.launch, began + idle);
         self.host.lead.fetch_add(idle.as_nanos() as u64, Ordering::Relaxed);
+        self.layers_recorded.fetch_add(layers.len() as u64, Ordering::Relaxed);
         self.mark_enqueued(index, layers.end);
         Ok(())
     }
@@ -1588,18 +1609,19 @@ mod tests {
     #[test]
     fn a_line_of_the_step_profile_says_where_the_host_was_and_how_misses_were_served() {
         let ms = Duration::from_millis;
-        let then = Served { misses: 100, in_place: 10, cpu: 50, ahead: 0 };
-        let now = Served { misses: 260, in_place: 130, cpu: 70, ahead: 78 };
+        let then = Served { misses: 100, in_place: 10, cpu: 50, ahead: 0, recorded: 0 };
+        let now = Served { misses: 260, in_place: 130, cpu: 70, ahead: 78, recorded: 60 };
         let host = [ms(8), ms(4), ms(40), ms(2), ms(6)];
         assert_eq!(
-            profile_line(4, host, (2, ms(9)), then, now),
+            profile_line(4, 40, host, (2, ms(9)), then, now),
             "the mixture: 2.00 ms a step launching, 1.00 ms the expert store's work, 10.00 ms \
              waiting for route records and misses, 1.50 ms for rows of the n-gram table, 0.50 ms \
              ending the step; 40.0 picks a step without a slot: 30.0 read in RAM, 5.0 uploaded, \
-             5.0 computed by the CPU; 19.5 layers a step enqueued without a wait for the host; \
-             2 of the steps only drafted, 4.50 ms each"
+             5.0 computed by the CPU; of the 40 layers a step that ran the model enqueued 39.0 \
+             without a wait for the host and 30.0 as recorded graphs; 2 of the steps only \
+             drafted, 4.50 ms each"
         );
-        let quiet = profile_line(4, host, (0, ms(0)), now, now);
+        let quiet = profile_line(4, 40, host, (0, ms(0)), now, now);
         assert!(quiet.ends_with("0.0 uploaded, 0.0 computed by the CPU"), "{quiet}");
     }
 

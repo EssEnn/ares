@@ -89,10 +89,10 @@ pub(super) struct Qwen4ExpDevice<B: MixtureGpu = Cuda> {
     pub(super) faults: Vec<SequenceFault>,
     /// For the step profile ([`DeviceModel::profile_note`]): when the step being run was
     /// enqueued, the steps that only drafted since the last line and their time, and how the
-    /// misses had been served at that line.
+    /// misses had been served at that line (`None` before the first step).
     began: Instant,
     drafting: (u32, Duration),
-    noted: Served,
+    noted: Option<Served>,
 }
 
 impl<B: MixtureGpu> Qwen4ExpDevice<B> {
@@ -149,7 +149,7 @@ impl<B: MixtureGpu> Qwen4ExpDevice<B> {
             faults: Vec::new(),
             began: Instant::now(),
             drafting: (0, Duration::ZERO),
-            noted: Served::default(),
+            noted: None,
         }
     }
 
@@ -635,6 +635,12 @@ impl<B: MixtureGpu> DeviceModel<B> for Qwen4ExpDevice<B> {
 
     fn enqueue(&mut self, step: &StepContext<'_, B>) -> Result<Option<Logits>, ModelError> {
         self.began = Instant::now();
+        if self.index == 0 && self.noted.is_none() {
+            // The first line of the step profile counts from its first step on, not what the
+            // load did.
+            self.flow.host.take();
+            self.noted = Some(self.flow.served());
+        }
         let result = self.enqueue_step(step);
         if result.is_err() {
             self.flow.fail();
@@ -662,8 +668,8 @@ impl<B: MixtureGpu> DeviceModel<B> for Qwen4ExpDevice<B> {
             return None;
         }
         let served = self.flow.served();
-        let then = std::mem::replace(&mut self.noted, served);
-        Some(profile_line(steps, self.flow.host.take(), drafting, then, served))
+        let then = self.noted.replace(served).unwrap_or(served);
+        Some(profile_line(steps, self.model_layers, self.flow.host.take(), drafting, then, served))
     }
 
     fn picked(&mut self, picks: &[Pick]) {

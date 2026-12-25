@@ -377,16 +377,19 @@ fn windows_equal_rows<D: TestDevice<Gpu: MixtureGpu>>(model: &Model, placement: 
 /// Layers of decode steps that run as CUDA graphs compute what their launches compute, to the bit,
 /// while the kernels of a recorded piece wait on the device for experts the host brings. On one
 /// device and by layers the pieces run as graphs, and only the first steps of each shape make
-/// instances.
+/// instances. Where the steps are split at the experts (`common::gpu::enabled`) no graph may hold a
+/// layer that misses one, so the experts are read where they lie in RAM and the steps run ahead of
+/// the host.
 #[test]
 fn a_layer_in_a_graph_gives_the_bits_of_its_launches() {
     if !enabled() {
         return;
     }
-    if split_at_experts() {
+    if split_at_experts() && !ares_gpu::split_steps_run_ahead() {
         eprintln!("skipped: steps that miss experts are split at them, and no graph holds them");
         return;
     }
+    let experts = if split_at_experts() { Experts::InRam } else { Experts::Uploaded };
     for model in &models() {
         for placement in placements::<ares_cuda::Device>() {
             let tokens = model.tokens(64, 37);
@@ -400,18 +403,22 @@ fn a_layer_in_a_graph_gives_the_bits_of_its_launches() {
                     let (pieces, made): (u64, u64) = (sum(|c| c.pieces), sum(|c| c.instantiated));
                     (logits, pieces, made)
                 };
-                with_session::<ares_cuda::Device, _>(model, placement, Experts::Uploaded, run)
+                with_session::<ares_cuda::Device, _>(model, placement, experts, run)
             };
             let (((launched, none, _), _), ((graphed, pieces, made), stats)) =
                 (run(false), run(true));
             let what = format!("{}, {placement:?}", model.label);
             eprintln!(
                 "RES graphs, {what}: {pieces} pieces, {made} instances made, {} of {} picks \
-                 uploaded",
-                stats.uploads, stats.picks
+                 had no slot, {} uploads, {} read in RAM",
+                stats.picks - stats.hits,
+                stats.picks,
+                stats.uploads,
+                stats.far_reads
             );
             assert_eq!(none, 0);
-            assert!(stats.uploads > 20, "{what}: the run was to miss experts: {stats:?}");
+            let missed = stats.uploads + stats.far_reads;
+            assert!(missed > 20, "{what}: the run was to miss experts: {stats:?}");
             if placement != Placement::Shared {
                 assert!(pieces > 0 && made * 4 < pieces, "{what}: {pieces} pieces, {made} made");
             }

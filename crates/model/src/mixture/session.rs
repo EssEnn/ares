@@ -569,6 +569,11 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
         self.flow.layers_ahead.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Layers of steps that ran in a recorded CUDA graph so far.
+    pub fn layers_recorded(&self) -> u64 {
+        self.flow.layers_recorded.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// What each device measured at load and decided about reading the misses where they lie
     /// in RAM (#219), a line per device that measured.
     pub fn in_ram(&self) -> &[String] {
