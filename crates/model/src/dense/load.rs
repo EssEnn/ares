@@ -45,8 +45,8 @@ use crate::files::Matrix;
 use crate::lora::LoraSet;
 use crate::pipeline::Shape;
 use crate::pipeline::tensors::{
-    AttentionTensors, Columns, DraftBlock, GateTensors, InboundTensors, MixerTensors, MtpTensors,
-    StreamMixerTensors, Tensors,
+    AttentionTensors, Columns, DraftBlock, FfnTensors, GateTensors, InboundTensors, MixerTensors,
+    MtpTensors, StreamMixerTensors, Tensors,
 };
 use crate::pipeline::weights::{self, Arena, Item, LoraEmbed, LoraGroup};
 
@@ -1029,7 +1029,7 @@ fn block<'g, B: Gpu>(
     let ffn = if rows.is_empty() {
         None
     } else {
-        let (gate, up, down) = (&l.ffn.gate, &l.ffn.up, &l.ffn.down);
+        let FfnTensors { gate, up, down } = l.ffn.dense();
         let rows = one(rows);
         // Gate and up read the norm of the residual stream; down reads what
         // SwiGLU writes for it.

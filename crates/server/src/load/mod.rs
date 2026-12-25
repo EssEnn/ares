@@ -909,9 +909,9 @@ fn check_ngram_table(
             "the n-gram table is read from {}: {} rows of {} values as {}, in place of the \
              model's own",
             file.display(),
-            lookup.rows,
+            lookup.table_rows,
             lookup.row_dim,
-            lookup.ty
+            lookup.table_type
         );
         return Ok(());
     }

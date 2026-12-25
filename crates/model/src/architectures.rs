@@ -34,8 +34,9 @@ pub struct Architecture {
     /// The shape of a model of it. The keys are read strictly: one that is unknown or missing is
     /// refused by its name.
     pub shape: fn(&Gguf) -> Result<Shape, Error>,
-    /// The tensors by role, checked against the shape: of a dense model, for the dense pipeline
-    /// (the mixture reads its weights itself).
+    /// The tensors by role, checked against the shape. The MTP block is among those of a dense
+    /// model whose file carries it; a mixture's is read when it is to draft
+    /// ([`Architecture::block_of`]), and a file whose block is not the model's serves without it.
     pub tensors: for<'g> fn(&'g Gguf) -> Result<Tensors<'g>, Error>,
 }
 
@@ -106,17 +107,17 @@ pub static ARCHITECTURES: &[Architecture] = &[
             form: qwen4exp::weights::block_form,
             tensors: |file, model| {
                 let config = qwen4exp::Config::from_gguf(model).map_err(Error::of)?;
-                dense_qwen4_block(file, &config)
+                streams_block(file, &config)
             },
         }),
         shape: |gguf| Ok(qwen4exp::Config::from_gguf(gguf).map_err(Error::of)?.shape()),
         tensors: |gguf| {
             let config = qwen4exp::Config::from_gguf(gguf).map_err(Error::of)?;
             let weights = qwen4exp::Weights::load(gguf, &config).map_err(Error::of)?;
-            let mut tensors = weights.dense_tensors().map_err(Error::of)?;
-            // A file that carries its block as the layer after its own drafts with it.
-            if config.n_nextn == 1 {
-                tensors.mtp = Some(dense_qwen4_block(gguf, &config)?);
+            let mut tensors = Tensors::from(weights);
+            // A dense file that carries its block as the layer after its own drafts with it.
+            if config.n_nextn == 1 && config.is_dense() {
+                tensors.mtp = Some(streams_block(gguf, &config)?);
             }
             Ok(tensors)
         },
@@ -133,13 +134,10 @@ pub static ARCHITECTURES: &[Architecture] = &[
     },
 ];
 
-/// The MTP block that `file` holds, for a dense Qwen4 of configuration `config`.
-fn dense_qwen4_block<'g>(
-    file: &'g Gguf,
-    config: &qwen4exp::Config,
-) -> Result<DraftBlock<'g>, Error> {
+/// The MTP block that `file` holds, for a Qwen4 of configuration `config`.
+fn streams_block<'g>(file: &'g Gguf, config: &qwen4exp::Config) -> Result<DraftBlock<'g>, Error> {
     let block = MtpWeights::load(file, config).map_err(Error::of)?;
-    Ok(DraftBlock::Streams(Box::new(block.dense_block().map_err(Error::of)?)))
+    Ok(DraftBlock::Streams(Box::new(block.into())))
 }
 
 /// The architecture of `name`, where a pipeline runs it.

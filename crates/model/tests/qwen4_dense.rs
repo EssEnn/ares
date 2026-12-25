@@ -14,11 +14,12 @@ use std::sync::Arc;
 use ares_core::GgmlType;
 use ares_gguf::{Gguf, GgufBuilder};
 use ares_model::mixture::{Session, SessionOptions};
+use ares_model::pipeline::shape::FeedForward;
 use ares_model::qwen4exp::synthetic::{Layout, Shape, Synthetic, Types};
 use ares_model::qwen4exp::weights::FeedForwardWeights;
 use ares_model::qwen4exp::{
-    Config, Error, FeedForward, LogitRows, MtpState, MtpWeights, Reference, SelectionRule,
-    SequenceState, Weights,
+    Config, Error, LogitRows, MtpState, MtpWeights, Reference, SelectionRule, SequenceState,
+    Weights,
 };
 
 mod common;
@@ -231,7 +232,7 @@ fn a_dense_file_loads_with_a_dense_feed_forward_part_in_every_layer_and_its_bloc
     // Widths per block in a file without the block's say nothing of the block: its tensors
     // give its width then.
     let dense_of = |config: &Config, block: Option<FeedForward>| {
-        assert!(config.is_dense() && config.mixture.is_none());
+        assert!(config.is_dense());
         assert_eq!(config.feed_forward, vec![FeedForward::Dense { ff }; config.n_layer]);
         assert_eq!(config.block_feed_forward, block);
     };
@@ -291,7 +292,8 @@ fn the_dense_shape_of_a_dense_qwen4_is_its_configuration() {
         (shape.n_embd, shape.n_stream, shape.mixer_rank),
         (s.n_embd, s.n_stream, s.mixer_rank)
     );
-    assert_eq!(shape.ff, vec![model.shape.dense_ff.unwrap(); config.n_layer]);
+    let ff = model.shape.dense_ff.unwrap();
+    assert_eq!(shape.ff, vec![FeedForward::Dense { ff }; config.n_layer]);
     assert_eq!(shape.recurrent.gate, ares_gpu::OutputGate::Sigmoid);
     assert_eq!(shape.recurrent.head_k_dim, config.recurrent.head_dim);
     assert_eq!(shape.recurrent.value_dim(), config.recurrent.value_dim());
@@ -318,7 +320,8 @@ fn the_dense_shape_of_a_dense_qwen4_is_its_configuration() {
 /// feed-forward parts; a file with the n-gram block or with experts is refused by name.
 #[test]
 fn the_dense_tensors_of_a_dense_qwen4_are_the_files_tensors() {
-    use ares_model::pipeline::MixerTensors;
+    use ares_model::dense::Estimate;
+    use ares_model::pipeline::{MixerTensors, Tensors};
     use ares_model::qwen4exp::weights::Mixer;
     let model = dense(4, false);
     let gguf = open("tensors", &model.bytes());
@@ -327,7 +330,7 @@ fn the_dense_tensors_of_a_dense_qwen4_are_the_files_tensors() {
     let same = |a: &ares_model::files::Matrix<'_>, b: &ares_model::files::Matrix<'_>| {
         a.bytes().as_ptr() == b.bytes().as_ptr() && a.bytes().len() == b.bytes().len()
     };
-    let tensors = weights.clone().dense_tensors().expect("a dense model");
+    let tensors = Tensors::from(weights.clone());
     assert!(tensors.output_norm.is_empty() && tensors.mtp.is_none());
     assert!(same(tensors.output.as_ref().unwrap(), &weights.output));
     let head = tensors.head_mixer.as_ref().expect("the head's mixer");
@@ -353,14 +356,12 @@ fn the_dense_tensors_of_a_dense_qwen4_are_the_files_tensors() {
     }
     let with_ngram = dense(4, true);
     let gguf = open("tensors-ngram", &with_ngram.bytes());
-    let config = Config::from_gguf(&gguf).expect("config");
-    let err = Weights::load(&gguf, &config).unwrap().dense_tensors().unwrap_err();
+    let err = Estimate::new(&gguf).unwrap_err();
     assert!(err.to_string().contains("n-gram"), "{err}");
     let mixture = Synthetic::small(4);
     let gguf = open("tensors-experts", &mixture.bytes());
-    let config = Config::from_gguf(&gguf).expect("config");
-    let err = Weights::load(&gguf, &config).unwrap().dense_tensors().unwrap_err();
-    assert!(err.to_string().contains("experts") || err.to_string().contains("n-gram"), "{err}");
+    let err = Estimate::new(&gguf).unwrap_err();
+    assert!(err.to_string().contains("experts"), "{err}");
 }
 
 /// `gguf`'s file again, without the keys in `drop` and with what `add` adds: a file the made-up

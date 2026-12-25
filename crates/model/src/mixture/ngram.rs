@@ -11,13 +11,12 @@ use ares_io::{Class, Completion, Reader, RowGather, RowReader, RowTable};
 use ares_runtime::SequenceFault;
 
 use super::Error;
+use crate::pipeline::shape::Lookup;
 use crate::qwen4exp::Config;
-use crate::qwen4exp::config::{NGRAM_TABLE, Ngram};
-use crate::qwen4exp::reference::pieces;
 
 /// The bytes a checkpoint keeps of what the feed knows of a sequence, for a
 /// model with the n-gram block `ngram` ([`NgramFeed::save`]).
-pub(super) fn saved_bytes(ngram: Option<&Ngram>) -> u64 {
+pub(super) fn saved_bytes(ngram: Option<&Lookup>) -> u64 {
     ngram.map_or(0, |g| 8 + 4 * g.ngram_size.saturating_sub(1) as u64)
 }
 
@@ -28,7 +27,7 @@ pub(super) fn saved_bytes(ngram: Option<&Ngram>) -> u64 {
 /// those read ahead. A gather given up reads nothing more and keeps no rows. Ordinary memory,
 /// which the engine's limit counts as memory it needs to run (#343: the gathers of a prompt's
 /// passes held up to 6 GiB beside `--ram`).
-pub(super) fn most_bytes(ngram: Option<&Ngram>, cache: usize, tokens: u32) -> u64 {
+pub(super) fn most_bytes(ngram: Option<&Lookup>, cache: usize, tokens: u32) -> u64 {
     let Some(g) = ngram else { return 0 };
     let row_bytes = g.table_type.bytes_for(g.row_dim as u64).unwrap_or(0) as usize;
     let rows = tokens as usize * g.n_heads();
@@ -74,7 +73,7 @@ struct Hint {
 
 /// The reader of the table and the sequences it reads for.
 pub(super) struct NgramFeed {
-    ngram: Option<Ngram>,
+    ngram: Option<Lookup>,
     /// The table is read through a reader of its own: the expert store takes
     /// every completion of its reader for itself.
     rows: Option<(Reader, RowReader)>,
@@ -113,7 +112,7 @@ impl NgramFeed {
         let rows = match &c.ngram {
             Some(_) => {
                 let info = gguf
-                    .tensor(NGRAM_TABLE)
+                    .tensor(Lookup::TABLE)
                     .ok_or_else(|| Error::invalid("the model has no n-gram table"))?;
                 let reader = Reader::open_gguf(gguf, ares_io::Config::default())?;
                 reader.run_on(io_cpus)?;
@@ -278,7 +277,7 @@ impl NgramFeed {
             .ok_or_else(|| Error::invalid(format!("slot {slot} of the session")))?;
         let mut before = sequence.recent.clone();
         for &token in tokens {
-            out.extend(pieces::ngram_rows(ngram, token, &before));
+            out.extend(ngram.rows_of(token, &before));
             before.push(token);
         }
         Ok(())
@@ -314,7 +313,7 @@ impl NgramFeed {
             } else {
                 sequence.recent.clone()
             };
-            out.extend(pieces::ngram_rows(ngram, token, &context));
+            out.extend(ngram.rows_of(token, &context));
             before.push(context);
         }
         Ok(())
@@ -656,10 +655,10 @@ mod tests {
         let expected = {
             let ngram = feed.ngram.as_ref().unwrap();
             let mut rows = Vec::new();
-            rows.extend(pieces::ngram_rows(ngram, 10, &[]));
-            rows.extend(pieces::ngram_rows(ngram, 20, &[10]));
-            rows.extend(pieces::ngram_rows(ngram, 30, &[10]));
-            rows.extend(pieces::ngram_rows(ngram, 40, &[10, 20]));
+            rows.extend(ngram.rows_of(10, &[]));
+            rows.extend(ngram.rows_of(20, &[10]));
+            rows.extend(ngram.rows_of(30, &[10]));
+            rows.extend(ngram.rows_of(40, &[10, 20]));
             rows
         };
         let mut got = Vec::new();
@@ -749,7 +748,7 @@ mod tests {
     /// 4 KiB for each of its 524 288 rows (2 GiB a gather before).
     #[test]
     fn the_limit_counts_the_rows_of_the_widest_steps_gathers_and_a_window_of_reads() {
-        let ngram = Ngram {
+        let ngram = Lookup {
             layer: 1,
             ngram_size: 3,
             heads_per_ngram: 8,

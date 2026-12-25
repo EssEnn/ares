@@ -14,8 +14,8 @@ use crate::architectures::BlockForm;
 pub use crate::files::Matrix;
 use crate::files::Table;
 use crate::pipeline::tensors::{
-    AttentionTensors, DraftBlock, FfnTensors, GateTensors, LayerTensors, MixerTensors, MtpTensors,
-    RecurrentTensors, Tensors,
+    AttentionTensors, DraftBlock, FeedForwardTensors, FfnTensors, GateTensors, LayerTensors,
+    MixerTensors, MtpTensors, RecurrentTensors, Tensors,
 };
 use crate::qwen35::config::Config;
 use crate::qwen35::error::{Error, Result};
@@ -302,8 +302,9 @@ impl<'g> From<Layer<'g>> for LayerTensors<'g> {
             post_mixer_norm: None,
             post_ffn_norm: None,
             mixer,
-            ffn,
+            ffn: FeedForwardTensors::Dense(ffn),
             streams: None,
+            lookup: None,
         }
     }
 }

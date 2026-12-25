@@ -11,7 +11,7 @@
 use ares_gguf::Gguf;
 
 use crate::files::{FileError, Keys, MAX_BLOCKS, vocabulary};
-use crate::pipeline::shape::{LayerKind, Shape};
+use crate::pipeline::shape::{FeedForward, LayerKind, Shape};
 use crate::qwen35::error::{Error, Result};
 
 /// The architecture name in `general.architecture` and the prefix of its keys.
@@ -273,7 +273,7 @@ impl Config {
             n_embd: self.n_embd,
             n_stream: 1,
             mixer_rank: 0,
-            ff: vec![self.n_ff; self.n_layer],
+            ff: vec![FeedForward::Dense { ff: self.n_ff }; self.n_layer],
             lookup: None,
             n_vocab: self.n_vocab,
             n_ctx: self.n_ctx,

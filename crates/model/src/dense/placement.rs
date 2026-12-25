@@ -209,10 +209,9 @@ pub(super) fn layer_parts(l: &crate::pipeline::LayerTensors<'_>) -> (u64, u64) {
         .streams
         .as_ref()
         .map_or((0, 0), |s| (stream_mixer_bytes(&s.mixer), stream_mixer_bytes(&s.ffn)));
-    let ffn = matrix_bytes(&l.ffn.gate)
-        + matrix_bytes(&l.ffn.up)
-        + matrix_bytes(&l.ffn.down)
-        + ffn_streams;
+    let ffn = l.ffn.dense();
+    let ffn =
+        matrix_bytes(&ffn.gate) + matrix_bytes(&ffn.up) + matrix_bytes(&ffn.down) + ffn_streams;
     let mixer = mixer_streams
         + match &l.mixer {
             MixerTensors::Recurrent(r) => {
@@ -361,7 +360,10 @@ impl Placement {
             return Ok(Self::single(c));
         }
         let (a, r) = (&c.attention, &c.recurrent);
-        if let Some(ff) = c.ff.iter().find(|ff| !ff.is_multiple_of(FFN_UNIT as usize)) {
+        if let Some(ff) = (0..c.n_layer())
+            .map(|layer| c.n_ff(layer))
+            .find(|ff| !ff.is_multiple_of(FFN_UNIT as usize))
+        {
             return Err(PlacementError(format!(
                 "a feed-forward width of {ff} is not a multiple of {FFN_UNIT}"
             )));
@@ -581,7 +583,7 @@ mod tests {
     /// The shape of Qwen3.8-27B: 64 blocks, every fourth with attention of 4
     /// KV heads, recurrent blocks of 16 key heads.
     fn config_27b() -> Shape {
-        use crate::pipeline::shape::{Attention, LayerKind, Recurrent, Rope};
+        use crate::pipeline::shape::{Attention, FeedForward, LayerKind, Recurrent, Rope};
         let kind = |layer: usize| match (layer + 1).is_multiple_of(4) {
             true => LayerKind::Attention { indexer: None },
             false => LayerKind::Recurrent,
@@ -591,7 +593,7 @@ mod tests {
             n_embd: 5120,
             n_stream: 1,
             mixer_rank: 0,
-            ff: vec![17408; 64],
+            ff: vec![FeedForward::Dense { ff: 17408 }; 64],
             lookup: None,
             n_vocab: 248_320,
             n_ctx: 262_144,

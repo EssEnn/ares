@@ -318,7 +318,7 @@ impl Reference<'_, '_> {
 /// what a device part that runs the block alone is built from (the mixture's,
 /// whose block has experts).
 pub(crate) fn mtp_config(c: &Config) -> Config {
-    let feed_forward = vec![c.block_feed_forward.unwrap_or(crate::qwen4exp::FeedForward::Experts)];
+    let feed_forward = vec![c.block_feed_forward.unwrap_or(c.feed_forward[0])];
     Config { n_layer: 1, attention_layers: vec![true], ngram: None, feed_forward, ..c.clone() }
 }
 

@@ -48,7 +48,8 @@ use crate::blocks::invalid;
 use crate::dense::Placement;
 use crate::dense::halves;
 use crate::files::Matrix;
-use crate::pipeline::{LayerKind, Shape, StreamsBlockTensors, Tensors};
+use crate::pipeline::shape::FeedForward;
+use crate::pipeline::{Shape, StreamsBlockTensors, Tensors};
 
 /// The launches that follow a step of the model's rows: the rows of a launch that only writes
 /// keys are a share of the model's ([`block_rows`]).
@@ -154,12 +155,7 @@ impl<B: Gpu> Part<B> {
         if c.n_stream < 2 {
             return Err(invalid("a draft block of the model's kind reads several streams"));
         }
-        let shape = Shape {
-            layers: vec![LayerKind::Attention { indexer: c.attention_indexer() }],
-            ff: vec![block.layer.ffn.gate.rows()],
-            n_nextn: 0,
-            ..c.clone()
-        };
+        let shape = c.draft_block(FeedForward::Dense { ff: block.layer.ffn.dense().gate.rows() });
         let tensors = Tensors {
             embedding: *embedding,
             output_norm: Vec::new(),

@@ -50,8 +50,8 @@ pub use mtp::{MtpState, MtpWindow};
 pub mod pieces {
     pub use super::blocks::{
         attend, block_score, decay, expert_act, gated_head_norm, mixer_mix, mixer_squash,
-        mixer_write, moe_combine, ngram_gate, ngram_gated, ngram_rows, ngram_update, norm_rope,
-        pool_key, rope, rope_table, route, select_cells, shared_gate, stream_norm,
+        mixer_write, moe_combine, ngram_gate, ngram_gated, ngram_update, norm_rope, pool_key, rope,
+        rope_table, route, select_cells, shared_gate, stream_norm,
     };
     pub use super::ops::{
         conv_dilated, dot, l2_norm, matmul, rms_norm, rms_scale, sigmoid, silu, softplus, widen,
@@ -941,7 +941,7 @@ impl<'a, 'g> Reference<'a, 'g> {
         let mut before = state.recent.clone();
         let mut emb = vec![0.0f32; n * n_embd];
         for (t, &token) in tokens.iter().enumerate() {
-            let rows = pieces::ngram_rows(ngram, token, &before);
+            let rows = ngram.rows_of(token, &before);
             for (h, &row) in rows.iter().enumerate() {
                 let at = t * n_embd + h * ngram.row_dim;
                 table.decode_row(row, &mut emb[at..at + ngram.row_dim]);

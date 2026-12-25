@@ -25,7 +25,8 @@ pub(crate) mod weights;
 
 pub use shape::{LayerKind, Shape};
 pub use tensors::{
-    AttentionTensors, Columns, DraftBlock, FfnTensors, GateTensors, InboundTensors, IndexerTensors,
-    LayerStreams, LayerTensors, MixerTensors, MtpTensors, RecurrentTensors, StreamMixerTensors,
+    AttentionTensors, Columns, DraftBlock, ExpertTensors, FeedForwardTensors, FfnTensors,
+    GateTensors, InboundTensors, IndexerTensors, LayerStreams, LayerTensors, LookupTensors,
+    MixerTensors, MtpTensors, RecurrentTensors, SharedTensors, StreamMixerTensors,
     StreamsBlockTensors, Tensors,
 };

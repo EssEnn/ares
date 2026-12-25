@@ -7,7 +7,7 @@ use ares_gguf::Gguf;
 
 use crate::files::{FileError, Keys, MAX_BLOCKS, vocabulary};
 use crate::muse_glimmer::error::{Error, Result};
-use crate::pipeline::shape::{Attention, LayerKind, Rope, Shape};
+use crate::pipeline::shape::{Attention, FeedForward, LayerKind, Rope, Shape};
 
 /// The architecture name in `general.architecture` and the prefix of its keys.
 pub const ARCHITECTURE: &str = "muse-glimmer";
@@ -181,7 +181,7 @@ impl Config {
             n_embd: self.n_embd,
             n_stream: 1,
             mixer_rank: 0,
-            ff: vec![self.n_ff; self.n_layer],
+            ff: vec![FeedForward::Dense { ff: self.n_ff }; self.n_layer],
             lookup: None,
             n_vocab: self.n_vocab,
             n_ctx: self.n_ctx,

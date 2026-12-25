@@ -13,7 +13,7 @@ pub mod reference;
 pub mod synthetic;
 pub mod weights;
 
-pub use config::{Config, FeedForward, NGRAM_TABLE, SelectionRule};
+pub use config::{Config, SelectionRule};
 pub use error::{Error, Result};
 pub use reference::{
     Inputs, LogitRows, MtpState, MtpWindow, Observer, Recorder, Reference, RoundedPart, Routing,
