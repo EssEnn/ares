@@ -103,9 +103,15 @@ fn placements<D: TestDevice>() -> Vec<Placement> {
         return vec![Placement::One];
     }
     let mut all = vec![Placement::One, Placement::Layers];
-    // What two devices share a layer by is built on CUDA, as the tensor split of a dense model.
-    all.extend(D::TENSOR_SPLIT.then_some(Placement::Shared));
+    // What two devices share a layer by is built on CUDA, as the tensor split of a dense model. Its
+    // kernels wait in a step for the host, which a step split at the experts must not.
+    all.extend((D::TENSOR_SPLIT && !split_at_experts()).then_some(Placement::Shared));
     all
+}
+
+/// Whether the steps on CUDA are split at the experts (`common::gpu::enabled`).
+fn split_at_experts() -> bool {
+    std::env::var_os("ARES_TEST_SPLIT_EXPERTS").is_some()
 }
 
 /// Where the experts lie in a run.
@@ -304,9 +310,8 @@ fn experts_change_nothing<D: TestDevice<Gpu: MixtureGpu>>(model: &Model, placeme
             Experts::InRam => {
                 assert!(stats.far_reads > 50 && stats.uploads == 0, "{stats:?}");
                 // A device whose steps are split, asked to run ahead (`common::enabled`).
-                let split = placement != Placement::Shared
-                    && std::env::var_os("ARES_TEST_SPLIT_EXPERTS").is_some();
-                assert_eq!(split && ares_gpu::split_steps_run_ahead(), ahead > 0, "{what}");
+                let asked = split_at_experts() && ares_gpu::split_steps_run_ahead();
+                assert_eq!(asked, ahead > 0, "{what}");
             }
             Experts::InSmallRam => {
                 assert!(stats.far_reads > 0 && stats.far_withdrawn_in_step > 0, "{stats:?}");
@@ -376,6 +381,10 @@ fn windows_equal_rows<D: TestDevice<Gpu: MixtureGpu>>(model: &Model, placement: 
 #[test]
 fn a_layer_in_a_graph_gives_the_bits_of_its_launches() {
     if !enabled() {
+        return;
+    }
+    if split_at_experts() {
+        eprintln!("skipped: steps that miss experts are split at them, and no graph holds them");
         return;
     }
     for model in &models() {
