@@ -880,7 +880,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
             part.flush_profile()?;
         }
         let ended = Instant::now();
-        let [launch, store, lead, end_store] = self.flow.host.take();
+        let [launch, store, lead, end_store, _] = self.flow.host.take();
         self.last = StepTime {
             wall: ended - started,
             prepare: prepared - started,

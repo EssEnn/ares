@@ -344,6 +344,7 @@ impl<D: SlotDevice> ExpertStore<D> {
                 continue;
             }
             if self.far.published[layer][expert as usize] {
+                self.stats.miss_from_ram += 1;
                 self.stats.far_reads += 1;
                 continue;
             }

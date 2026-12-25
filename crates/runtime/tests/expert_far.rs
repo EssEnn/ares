@@ -98,6 +98,9 @@ fn a_miss_is_read_where_it_lies_in_ram_and_is_not_uploaded() {
     let stats = rig.store.take_stats();
     assert_eq!(stats.uploads, 0, "{stats:?}");
     assert_eq!(stats.far_reads, 4 * LAYERS as u64, "{stats:?}");
+    // Every miss is counted where its bytes were: from the file once, then in RAM.
+    let layers = LAYERS as u64;
+    assert_eq!((stats.miss_from_disk, stats.miss_from_ram), (2 * layers, 2 * layers), "{stats:?}");
 }
 
 #[test]

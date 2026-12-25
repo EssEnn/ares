@@ -612,6 +612,14 @@ pub trait DeviceModel<B: Gpu = Cuda>: Send {
         self.wait(end)
     }
 
+    /// What the model has to say of the last `steps` steps in the step profile's line
+    /// (`--step-profile`), behind what the runtime measured; it is asked once a line. `None`,
+    /// the default: nothing.
+    fn profile_note(&mut self, steps: u32) -> Option<String> {
+        let _ = steps;
+        None
+    }
+
     /// The tokens picked for the wanted rows of the step that has just ended,
     /// in the order of the record's runs, before the conductor has seen them.
     /// Only the device that holds the output head is told.

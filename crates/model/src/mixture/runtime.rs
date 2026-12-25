@@ -777,6 +777,7 @@ impl<B: MixtureGpu> Qwen4Exp<B> {
         totals.from_disk += stats.miss_from_disk;
         totals.on_their_way += stats.miss_on_its_way;
         totals.cpu_experts += stats.cpu_experts;
+        totals.read_in_place += stats.far_reads;
         totals.uploads += stats.uploads + stats.transit_uploads;
         totals.read_bytes +=
             stats.demand_read_bytes + stats.guess_read_bytes + stats.transit_read_bytes;

@@ -87,14 +87,16 @@ const PLACES_WAIT: Duration = Duration::from_secs(10);
 
 /// Where the host's time of the steps went, in nanoseconds summed over the threads that
 /// drive them: enqueuing layers, the store's work (route records handed over, reads and
-/// copies polled; only by the thread that held it), and waiting for the lead
-/// ([`LEAD_LAYERS`]; the store's work inside that wait counts as the store's).
+/// copies polled; only by the thread that held it), waiting for the lead
+/// ([`LEAD_LAYERS`]) or at a layer the step is split at, and waiting for rows of the n-gram
+/// table. The store's work inside those waits counts as the store's.
 #[derive(Debug, Default)]
 pub(super) struct HostClock {
     launch: AtomicU64,
     store: AtomicU64,
     lead: AtomicU64,
     finish: AtomicU64,
+    rows: AtomicU64,
 }
 
 impl HostClock {
@@ -105,11 +107,63 @@ impl HostClock {
     }
 
     /// What was counted since the last call, as (launches, store, lead, the store's end of
-    /// the step), and zero again.
-    pub(super) fn take(&self) -> [Duration; 4] {
+    /// the step, rows of the n-gram table), and zero again.
+    pub(super) fn take(&self) -> [Duration; 5] {
         let take = |c: &AtomicU64| Duration::from_nanos(c.swap(0, Ordering::Relaxed));
-        [take(&self.launch), take(&self.store), take(&self.lead), take(&self.finish)]
+        [&self.launch, &self.store, &self.lead, &self.finish, &self.rows].map(take)
     }
+}
+
+/// How the picks of the steps of few rows were served, counted since the engine started: for a
+/// line of the step profile, which says what it grew by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Served {
+    /// Picks that had no slot in VRAM when their route record arrived; of them those the
+    /// devices read where they lie in RAM, and those the CPU computed. The rest was uploaded.
+    pub(super) misses: u64,
+    pub(super) in_place: u64,
+    pub(super) cpu: u64,
+    /// Layers of steps split at the experts that were enqueued without the split
+    /// ([`Flow::look_ahead`]).
+    pub(super) ahead: u64,
+}
+
+/// The mixture's part of a line of the step profile over `steps` steps: where the host's time
+/// of a step went, how many steps only drafted and what one took (`drafting`), and how the
+/// misses of a step were served, from `then` to `now`.
+pub(super) fn profile_line(
+    steps: u32,
+    host: [Duration; 5],
+    drafting: (u32, Duration),
+    then: Served,
+    now: Served,
+) -> String {
+    let n = f64::from(steps.max(1));
+    let [launch, store, lead, finish, rows] = host.map(|time| time.as_secs_f64() * 1e3 / n);
+    let per = |now: u64, then: u64| now.saturating_sub(then) as f64 / n;
+    let misses = per(now.misses, then.misses);
+    let (in_place, cpu) = (per(now.in_place, then.in_place), per(now.cpu, then.cpu));
+    let mut line = format!(
+        "the mixture: {launch:.2} ms a step launching, {store:.2} ms the expert store's work, \
+         {lead:.2} ms waiting for route records and misses, {rows:.2} ms for rows of the n-gram \
+         table, {finish:.2} ms ending the step; {misses:.1} picks a step without a slot: \
+         {in_place:.1} read in RAM, {:.1} uploaded, {cpu:.1} computed by the CPU",
+        (misses - in_place - cpu).max(0.0)
+    );
+    if now.ahead > then.ahead {
+        line.push_str(&format!(
+            "; {:.1} layers a step enqueued without a wait for the host",
+            per(now.ahead, then.ahead)
+        ));
+    }
+    if drafting.0 > 0 {
+        line.push_str(&format!(
+            "; {} of the steps only drafted, {:.2} ms each",
+            drafting.0,
+            drafting.1.as_secs_f64() * 1e3 / f64::from(drafting.0)
+        ));
+    }
+    line
 }
 
 /// The expert store, the rows of the n-gram table, and the counters that tell
@@ -725,6 +779,22 @@ impl<B: MixtureGpu> Flow<B> {
         self.lock_feed().store.has_scratch(index).then_some(lent)
     }
 
+    /// How the picks were served so far ([`Served`]).
+    pub(super) fn served(&self) -> Served {
+        // As `Qwen4Exp::expert_counts`: what the totals took is counted with what the store
+        // still has, under the lock under which they take it.
+        let feed = self.lock_feed();
+        let store = feed.store.stats();
+        let totals = self.totals.lock().unwrap_or_else(|e| e.into_inner());
+        let misses = |picks: u64, hits: u64| picks.saturating_sub(hits);
+        Served {
+            misses: misses(totals.picks, totals.hits) + misses(store.picks, store.hits),
+            in_place: totals.read_in_place + store.far_reads,
+            cpu: totals.cpu_experts + store.cpu_experts,
+            ahead: self.layers_ahead.load(Ordering::Relaxed),
+        }
+    }
+
     pub(super) fn enqueued_layers(&self) -> Vec<usize> {
         self.enqueued.iter().map(|n| n.load(Ordering::Acquire)).collect()
     }
@@ -865,16 +935,19 @@ impl<B: MixtureGpu> Flow<B> {
     /// meanwhile, and returns them.
     pub(super) fn await_rows(&self) -> Result<Vec<u8>, ModelError> {
         let started = Instant::now();
+        let mut served = Duration::ZERO;
         loop {
             {
                 let mut ngram = self.lock_ngram();
                 ngram.poll();
                 if ngram.is_done() {
+                    let waited = started.elapsed().saturating_sub(served);
+                    self.host.rows.fetch_add(waited.as_nanos() as u64, Ordering::Relaxed);
                     return Ok(ngram.rows()?);
                 }
             }
             self.check(started, "rows of the n-gram table were read")?;
-            self.pump()?;
+            served += self.pump_timed()?;
             std::hint::spin_loop();
         }
     }
@@ -1510,6 +1583,24 @@ mod tests {
         fn yielding<T>(_: fn(&Flow) -> &Yielding<T>) {}
         yielding(|flow| &flow.feed);
         yielding(|flow| &flow.ngram);
+    }
+
+    #[test]
+    fn a_line_of_the_step_profile_says_where_the_host_was_and_how_misses_were_served() {
+        let ms = Duration::from_millis;
+        let then = Served { misses: 100, in_place: 10, cpu: 50, ahead: 0 };
+        let now = Served { misses: 260, in_place: 130, cpu: 70, ahead: 78 };
+        let host = [ms(8), ms(4), ms(40), ms(2), ms(6)];
+        assert_eq!(
+            profile_line(4, host, (2, ms(9)), then, now),
+            "the mixture: 2.00 ms a step launching, 1.00 ms the expert store's work, 10.00 ms \
+             waiting for route records and misses, 1.50 ms for rows of the n-gram table, 0.50 ms \
+             ending the step; 40.0 picks a step without a slot: 30.0 read in RAM, 5.0 uploaded, \
+             5.0 computed by the CPU; 19.5 layers a step enqueued without a wait for the host; \
+             2 of the steps only drafted, 4.50 ms each"
+        );
+        let quiet = profile_line(4, host, (0, ms(0)), now, now);
+        assert!(quiet.ends_with("0.0 uploaded, 0.0 computed by the CPU"), "{quiet}");
     }
 
     #[test]
