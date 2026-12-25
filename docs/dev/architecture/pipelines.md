@@ -154,8 +154,10 @@ and lent VRAM are the pipeline's. Flash-Next and Qwen4-35B-A3B are two files of 
   model's layers and the MTP block's alike, so no name of a tensor is searched for.
 - **The MTP block** is `DraftBlock::Streams`, read from the table when the model is to draft
   (`Architecture::block_of`; `architectures::carries_block` says whether a model file has one). A
-  part of one layer runs it, whose shape is `Shape::draft_block`. The store takes the number and the
-  sizes of its experts from its own tensors.
+  part of one layer runs it, whose shape is `Shape::draft_block` with the experts of the block's own
+  tensors (`mtp::block_shape`), as the store's layer has them. Their sizes may differ from the
+  model's; their number may not: the store holds one number of experts for all its layers and
+  refuses another (`StorePlan`).
 - **The memory accounts**, the fingerprint of cached state and the key of the usage profile begin
   with the name of the row.
 
@@ -180,13 +182,14 @@ of the two mixtures that come next go (their own parts are in
 | Layers with a dense part or none | Mistral | `FeedForward`, `FeedForwardTensors`: `Dense` is there, a kind for none is new | A layer of the store is a layer of the model: `Layout` (`mixture/feed.rs`), `Routing`, the usage profile's key, the passes, `part/predict.rs` |
 | Another router, clamps, experts without a gate, a latent input | both | `Experts` of each layer: score, scale, clamps of the routed and the shared experts, activation; `ExpertTensors`: the router's bias (DeepSeek has a second one for image cells), `gate` as an `Option`, the projections | The kernels on CUDA, Vulkan and the CPU; the store's three matrices a slot; one read of the residual for the router, the experts and the shared expert (`mixture/part.rs`) |
 | A shared expert without a scalar gate | both | `SharedTensors::scale` as an `Option` | `Part::moe` and the exchange with a worker |
+| A dense part and a shared expert of two matrices, without a gate | Mistral | `FfnTensors::gate` as an `Option`, the activation beside the width in `FeedForward::Dense` and `Experts` | The shared expert's products in `Part::moe`, and the dense pipeline's part, which reads the same `FfnTensors` |
 | Another stream mixer | both | A kind beside `Shape::mixer_rank`; `StreamMixerTensors` becomes an enum | `LayerW::mixers`, `Part::read`, the write per stream (`take_write`), the read time that names the mixer of two devices |
 | Sliding windows beside an indexer | DeepSeek | `Shape::windows`, `Indexer`: there | The mixture's K/V group keeps no rings, and a ring refuses an indexer |
 | One stored vector for K and V, layers that read another layer's, a low-rank query, sinks, a grouped output | DeepSeek | The store of an attention layer, new in `LayerKind::Attention`: its source and ratio; a second form of `AttentionTensors` | Each attention layer owns its K, V and keys (`Layers::of` in `part/frame.rs`) |
 | Several n-gram layers with a token map, without a convolution | DeepSeek | `Lookup::layer` becomes a list, the map an `Option`; a second form of `LookupTensors` | One gather a step (`mixture/ngram.rs`), one layer's history in the frame |
-| Scores of single cells | Mistral | `Indexer` with a block of one and its score | `blocks/indexer.rs` and its kernels |
+| Scores of single cells | Mistral | `Indexer` with a block of one and its score; in `IndexerTensors` new roles for the weight of each query head (`indexer.proj`) and for the biases of both norms | `blocks/indexer.rs` and its kernels, which take the heads alike and norms of a weight alone |
 | Delta product | Mistral | New fields of `Recurrent`, roles for q, k and v apart | `RecurrentW`, `blocks/recurrent.rs` |
-| DSpark | DeepSeek | A drafter of its own kind, its layers in the description's terms | The block's store layer takes any number of experts; the picks a token takes are the model's |
+| DSpark | DeepSeek | A drafter of its own kind, its layers in the description's terms | The store's layers have one number of experts, the block's too; the picks a token takes are the model's (`mtp::block_shape`) |
 
 A split of the devices over every layer needs the fused read of the low-rank stream mixer
 (`placement::reads_fused`). A mixture with another mixer splits by layers until its exchange is
