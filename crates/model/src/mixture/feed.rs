@@ -1336,6 +1336,7 @@ pub(super) fn price_in_ram<B: MixtureGpu>(
     serve: Serve,
     ram: Option<&ares_runtime::PinnedRam>,
 ) -> Result<Vec<Option<Result<InRamPrice, String>>>, Error> {
+    let in_ram = in_ram.insisted(B::READS_IN_RAM);
     let mut prices = Vec::new();
     for (d, device) in devices.iter().enumerate() {
         let shape = first_shape(layout, d);
@@ -1392,6 +1393,7 @@ pub(super) fn decide_in_ram<B: MixtureGpu>(
     in_ram: InRam,
     prices: &[Option<Result<InRamPrice, String>>],
 ) -> Result<Vec<String>, Error> {
+    let in_ram = in_ram.insisted(B::READS_IN_RAM);
     let mut lines = Vec::new();
     for (d, device) in devices.iter().enumerate() {
         let Some(shape) = first_shape(layout, d) else { continue };
