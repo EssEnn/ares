@@ -46,5 +46,21 @@ owner for the other 11 to 13. Launching the kernels is about 0.8 ms (computed: 1
   `ARES_TEST_HIP_GRAPHS=1` a step of such layers is recorded as graphs. Switches, since only a card can
   say whether they gain anything.
 
+**On CUDA with the same split** (RTX 4070, IQ3_XXS, half of the experts in VRAM, the others read in
+RAM, `ARES_TEST_SPLIT_EXPERTS=1`; run in the order split, ahead, graphs, graphs, ahead, split, with
+builds beside it, load 8 falling to 4), median ms:
+
+| | a row | a window of 4 |
+| --- | ---: | ---: |
+| split at every layer | 10.5, 9.0 | 21.2, 17.1 |
+| layers that need nothing of the host enqueued whole | 8.9, 8.9 | 15.5, 15.3 |
+| the same as graphs | 8.9, 8.8 | 15.4, 14.9 |
+
+- A part of that gain is not the split's: the store then reads the experts of no tier into RAM, so no
+  step waits for the drive. The server's replies were no faster beyond the noise.
+- 49 rows of logits (24 tokens, then the same in windows of 4) are the same to the bit all three ways.
+  They are so too on kernels built to look once for an expert, as AMD's do, which give NaN for one that
+  was not handed over before their launch.
+
 What these give on an AMD card is not measured yet: [step 7](../hip-testing.md#7-the-decode-of-the-mixture)
 of the tests asks for it.
