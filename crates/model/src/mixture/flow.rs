@@ -1109,14 +1109,14 @@ impl<B: MixtureGpu> Flow<B> {
         stream: &B::Stream,
     ) -> Result<(), ModelError> {
         let asked = B::READS_IN_RAM && ares_gpu::split_steps_run_ahead();
-        let complete = if asked && rows <= MAX_BATCH && part.may_run_ahead() {
-            self.lock_feed().complete_layers(index, part.n_layers(), stream)?
+        let ahead = if asked && rows <= MAX_BATCH && part.may_run_ahead() {
+            self.lock_feed().layers_ahead(index, part.n_layers(), stream)?
         } else {
             Vec::new()
         };
-        let ahead = complete.iter().filter(|complete| **complete).count();
-        self.layers_ahead.fetch_add(ahead as u64, Ordering::Relaxed);
-        part.run_ahead(complete);
+        let count = ahead.iter().filter(|ahead| **ahead).count();
+        self.layers_ahead.fetch_add(count as u64, Ordering::Relaxed);
+        part.run_ahead(ahead);
         Ok(())
     }
 

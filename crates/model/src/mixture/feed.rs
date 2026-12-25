@@ -1219,21 +1219,23 @@ impl<B: MixtureGpu> Feed<B> {
     }
 
     /// Which of the `layers` layers of part `index` need nothing of the host in the step just
-    /// begun ([`ExpertStore::is_complete`]); where any does, work enqueued on `stream` from now
+    /// begun and are enqueued ahead of it ([`ExpertStore::run_ahead`]); where any is, work enqueued on `stream` from now
     /// on waits for what the store has enqueued so far, which such a layer rests on.
-    pub(super) fn complete_layers(
+    pub(super) fn layers_ahead(
         &mut self,
         index: usize,
         layers: usize,
         stream: &B::Stream,
     ) -> Result<Vec<bool>, Error> {
-        let at = |i: usize| self.layout.store_layer(index, self.firsts[index] + i);
-        let complete: Vec<bool> = (0..layers).map(|i| self.store.is_complete(at(i))).collect();
-        if let Some(i) = complete.iter().position(|complete| *complete) {
-            let (device, _) = self.store.place(at(i));
+        let first = self.firsts[index];
+        let at: Vec<usize> =
+            (0..layers).map(|i| self.layout.store_layer(index, first + i)).collect();
+        let ahead: Vec<bool> = at.iter().map(|layer| self.store.run_ahead(*layer)).collect();
+        if let Some(i) = ahead.iter().position(|ahead| *ahead) {
+            let (device, _) = self.store.place(at[i]);
             self.store.device_mut(device).hand_over(stream)?;
         }
-        Ok(complete)
+        Ok(ahead)
     }
 
     /// Layers of part `index` up to `followed` have been handled by [`Misses`], which found

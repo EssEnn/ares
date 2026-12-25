@@ -303,40 +303,50 @@ fn complete(rig: &Rig) -> Vec<bool> {
     (0..LAYERS).map(|layer| rig.store.is_complete(layer)).collect()
 }
 
-#[test]
-fn a_layer_with_every_expert_in_a_tier_is_complete_and_its_records_miss_nothing() {
-    // Two experts of a layer in VRAM and a place for every one in RAM: the others leave the two
-    // slots free that the reserve keeps.
-    let mut rig = rig_in_ram(3, u64::from(EXPERTS), None, recent_first);
-    let first: Vec<(usize, Vec<u32>)> = (0..LAYERS).map(|layer| (layer, vec![0, 1])).collect();
+/// Fills the first `count` experts of every layer into VRAM.
+fn fill_first(rig: &mut Rig, count: u32) {
+    let first: Vec<(usize, Vec<u32>)> =
+        (0..LAYERS).map(|layer| (layer, (0..count).collect())).collect();
     let mut fill = rig.store.plan_listed_fill(&first, FillOrder::File);
     while !fill.is_done() {
         rig.store.advance_fill(&mut fill, FillPace::START).unwrap();
         rig.quiet();
     }
+}
+
+/// Steps without picks until every layer is complete: that step is running then.
+fn begin_complete(rig: &mut Rig) {
+    for _ in 0..20 {
+        rig.store.begin_step().unwrap();
+        rig.settle();
+        if complete(rig) == [true; LAYERS] {
+            return;
+        }
+        rig.store.end_step().unwrap();
+        rig.settle();
+    }
+    panic!("layers stay incomplete: {:?}", rig.store);
+}
+
+#[test]
+fn a_layer_with_every_expert_in_a_tier_is_complete_and_its_records_miss_nothing() {
+    // Two experts of a layer in VRAM and a place for every one in RAM: the others leave the two
+    // slots free that the reserve keeps.
+    let mut rig = rig_in_ram(3, u64::from(EXPERTS), None, recent_first);
+    fill_first(&mut rig, 2);
     rig.store.take_stats();
     rig.store.begin_step().unwrap();
     rig.store.end_step().unwrap();
     assert_eq!(rig.store.take_stats().guess_reads, 0, "nobody asked for complete layers");
     // Asked for, the first step finds none and has what no tier holds read behind its own reads.
     rig.store.watch_complete_layers(true);
-    let mut steps = 0;
-    loop {
-        rig.store.begin_step().unwrap();
-        let found = complete(&rig);
-        if steps == 0 {
-            assert!(found.iter().all(|c| !c), "{found:?}");
-        }
-        rig.store.poll().unwrap();
-        rig.settle();
-        if found.iter().all(|c| *c) {
-            break;
-        }
-        rig.store.end_step().unwrap();
-        rig.settle();
-        steps += 1;
-        assert!(steps < 20, "layers stay incomplete: {found:?}, {:?}", rig.store);
-    }
+    rig.store.begin_step().unwrap();
+    assert_eq!(complete(&rig), [false; LAYERS]);
+    assert!(!rig.store.run_ahead(0), "a layer that may need the host is not run ahead at");
+    rig.settle();
+    rig.store.end_step().unwrap();
+    rig.settle();
+    begin_complete(&mut rig);
     // Before any record of the step arrives the device has every expert.
     for layer in 0..LAYERS {
         for expert in 0..EXPERTS {
@@ -346,7 +356,7 @@ fn a_layer_with_every_expert_in_a_tier_is_complete_and_its_records_miss_nothing(
     }
     rig.store.take_stats();
     for (token, picks) in [[0, 1], [6, 7], [3, 9]].iter().enumerate() {
-        assert_eq!(complete(&rig), [true; LAYERS], "{token}");
+        assert!((0..LAYERS).all(|layer| rig.store.run_ahead(layer)), "{token}");
         assert_eq!(route(&mut rig, token as u32, picks), 0);
         rig.settle();
         rig.store.end_step().unwrap();
@@ -372,4 +382,66 @@ fn a_layer_whose_tiers_lack_the_room_for_all_experts_is_not_read_full() {
     }
     let stats = rig.store.take_stats();
     assert_eq!(stats.guess_reads, 0, "{stats:?}");
+}
+
+/// The kernels of a layer enqueued ahead have run without what its record finds in no tier: the
+/// step must end with an error. Nothing the engine does brings that about, so the test does: in
+/// the same step it has the layer bring experts into VRAM, whose members are then on their way
+/// down to RAM.
+#[test]
+fn a_pick_in_no_tier_ends_a_step_that_ran_ahead_at_its_layer() {
+    for ahead in [false, true] {
+        let mut rig = rig_in_ram(3, u64::from(EXPERTS), None, recent_first);
+        fill_first(&mut rig, 2);
+        rig.store.watch_complete_layers(true);
+        begin_complete(&mut rig);
+        let before: Vec<u32> = (0..EXPERTS).filter(|e| rig.store.in_vram(0, *e)).collect();
+        if ahead {
+            assert!(rig.store.run_ahead(0));
+        }
+        let others: Vec<u32> = (0..EXPERTS).filter(|e| !before.contains(e)).take(3).collect();
+        rig.store.routed(0, &others).unwrap();
+        let gone = before
+            .into_iter()
+            .find(|e| !rig.store.in_vram(0, *e) && !rig.store.is_published(0, *e));
+        let gone = gone.expect("a member that left VRAM in the step");
+        let result = rig.store.routed_rows(0, 0, 1, &groups(&[gone]), &[]);
+        assert_eq!(result.is_err(), ahead, "{result:?}");
+        if let Err(error) = result {
+            assert!(error.to_string().contains("ahead of the host"), "{error}");
+        }
+    }
+}
+
+/// The balance between the layers takes slots from a layer that few experts serve, but not those
+/// without which the layer's tiers no longer hold all of its experts: it would never be complete
+/// again, and no step a graph (the first AMD card's layers had five slots to spare, #514).
+#[test]
+fn the_balance_leaves_a_layer_the_room_for_all_of_its_experts() {
+    for watch in [false, true] {
+        // Six slots in VRAM and the others' in RAM, with two more that the reserve keeps: just
+        // the room.
+        let mut rig = rig_in_ram(6, u64::from(EXPERTS) - 4, None, |config| {
+            config.rebalance_every = 1;
+        });
+        fill_first(&mut rig, 6);
+        rig.store.watch_complete_layers(watch);
+        let mut last = [false; LAYERS];
+        for step in 0..60u32 {
+            rig.store.begin_step().unwrap();
+            last = std::array::from_fn(|layer| rig.store.run_ahead(layer));
+            for layer in 0..LAYERS {
+                // The first layer picks the same two experts, the others all of theirs in turn.
+                let at = if layer == 0 { 0 } else { step * 2 % EXPERTS };
+                rig.store.routed_rows(layer, step, 1, &groups(&[at, at + 1]), &[]).unwrap();
+                rig.settle();
+            }
+            rig.store.end_step().unwrap();
+            rig.settle();
+        }
+        let slots = rig.store.slots(0).0;
+        eprintln!("watch {watch}: layer 0 has {slots} slots in VRAM, complete {last:?}");
+        assert_eq!(slots == 6, watch, "{slots} slots");
+        assert_eq!(last, [watch; LAYERS]);
+    }
 }
