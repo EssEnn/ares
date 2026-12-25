@@ -9,8 +9,10 @@
 //! It computes a sequence from its first token on, in `f64` between the stored values, for
 //! clarity and not for speed.
 
-use super::tensors::{AttentionTensors, GateTensors, LayerTensors, MixerTensors, Tensors};
-use super::{LayerKind, Shape};
+use crate::pipeline::tensors::{
+    AttentionTensors, GateTensors, LayerTensors, MixerTensors, Tensors,
+};
+use crate::pipeline::{LayerKind, Shape};
 use crate::reference::{attend, matmul, rms_scale, sigmoid, silu};
 
 /// What the reference computes of a sequence.

@@ -5,9 +5,9 @@
 
 use ares_gguf::Gguf;
 
-use crate::dense::shape::{Attention, LayerKind, Rope, Shape};
 use crate::files::{FileError, Keys, MAX_BLOCKS, vocabulary};
 use crate::muse_glimmer::error::{Error, Result};
+use crate::pipeline::shape::{Attention, LayerKind, Rope, Shape};
 
 /// The architecture name in `general.architecture` and the prefix of its keys.
 pub const ARCHITECTURE: &str = "muse-glimmer";
@@ -188,7 +188,7 @@ impl Config {
             rms_eps: self.rms_eps,
             n_nextn: 0,
             attention: self.attention.clone(),
-            recurrent: crate::dense::shape::Recurrent {
+            recurrent: crate::pipeline::shape::Recurrent {
                 conv_kernel: 0,
                 n_k_heads: 0,
                 n_v_heads: 0,

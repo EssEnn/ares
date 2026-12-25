@@ -895,7 +895,7 @@ fn ngram_weights<'g>(t: &mut Table<'g>, c: &Config, layer: usize) -> Result<Ngra
 }
 
 // What the dense pipeline reads of a dense `qwen4exp` model is its tensors by role
-// (`crate::dense::tensors`, Q7 of `docs/dev/architecture/pipelines.md`): the names of the file
+// (`crate::pipeline::tensors`, Q7 of `docs/dev/architecture/pipelines.md`): the names of the file
 // stay here.
 
 impl<'g> Weights<'g> {
@@ -905,8 +905,8 @@ impl<'g> Weights<'g> {
     /// n-gram block, is refused by name ([`Error::NotDense`]). The MTP block is not among them:
     /// the table's row ([`crate::architectures`]) adds it (`DraftBlock::Streams`), and the dense pipeline runs it as
     /// a part of one layer of the model's kind (`dense/part/block.rs`, pipelines.md, Q7).
-    pub fn dense_tensors(self) -> Result<crate::dense::Tensors<'g>> {
-        use crate::dense::Tensors;
+    pub fn dense_tensors(self) -> Result<crate::pipeline::Tensors<'g>> {
+        use crate::pipeline::Tensors;
         if self.ngram_table.is_some() || self.layers.iter().any(|l| l.ngram.is_some()) {
             return Err(Error::NotDense { what: "the n-gram block (ple.*)" });
         }
@@ -925,8 +925,8 @@ impl<'g> Weights<'g> {
 
 /// A layer of a dense model as the dense pipeline reads it: its feed-forward part dense, its
 /// attention with its indexer, both halves behind their stream mixers.
-fn dense_layer(l: Layer<'_>) -> Result<crate::dense::LayerTensors<'_>> {
-    use crate::dense::{
+fn dense_layer(l: Layer<'_>) -> Result<crate::pipeline::LayerTensors<'_>> {
+    use crate::pipeline::{
         AttentionTensors, FfnTensors, GateTensors, IndexerTensors, LayerStreams, LayerTensors,
         MixerTensors, RecurrentTensors,
     };
@@ -982,8 +982,8 @@ impl<'g> MtpWeights<'g> {
     /// The block of a dense model as the dense pipeline opens it: a part of one layer of the
     /// model's kind behind its input (`dense/part/block.rs`). A block with experts is the
     /// mixture pipeline's.
-    pub fn dense_block(self) -> Result<crate::dense::StreamsBlockTensors<'g>> {
-        use crate::dense::{Columns, InboundTensors, StreamsBlockTensors};
+    pub fn dense_block(self) -> Result<crate::pipeline::StreamsBlockTensors<'g>> {
+        use crate::pipeline::{Columns, InboundTensors, StreamsBlockTensors};
         if self.expert_tensors.is_some() {
             return Err(Error::NotDense { what: "experts in its MTP block" });
         }
@@ -1001,7 +1001,7 @@ impl<'g> MtpWeights<'g> {
     }
 }
 
-impl<'g> From<StreamMixer<'g>> for crate::dense::StreamMixerTensors<'g> {
+impl<'g> From<StreamMixer<'g>> for crate::pipeline::StreamMixerTensors<'g> {
     fn from(m: StreamMixer<'g>) -> Self {
         Self { norm: m.norm, down: m.down, up: m.up, inject: m.inject }
     }

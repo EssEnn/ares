@@ -45,9 +45,10 @@ use super::graph::Half;
 use super::scratch::{PLAN_LINE, Survey};
 use super::{MTP_KV, Options, Part, PartSetup, Prepared, StepEnv, geometry};
 use crate::blocks::invalid;
+use crate::dense::Placement;
 use crate::dense::halves;
-use crate::dense::{LayerKind, Placement, Shape, StreamsBlockTensors, Tensors};
 use crate::files::Matrix;
+use crate::pipeline::{LayerKind, Shape, StreamsBlockTensors, Tensors};
 
 /// The launches that follow a step of the model's rows: the rows of a launch that only writes
 /// keys are a share of the model's ([`block_rows`]).

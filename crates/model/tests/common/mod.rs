@@ -40,7 +40,7 @@ pub fn opened(path: impl AsRef<Path>) -> (Gguf, Tokenizer) {
 
 /// The tensors by role of the model in `gguf`, as the dense pipeline reads them, by its row in
 /// the table of architectures.
-pub fn tensors(gguf: &Gguf) -> ares_model::dense::Tensors<'_> {
+pub fn tensors(gguf: &Gguf) -> ares_model::pipeline::Tensors<'_> {
     (ares_model::architectures::of(gguf).unwrap().tensors)(gguf).unwrap()
 }
 

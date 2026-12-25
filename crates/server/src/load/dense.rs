@@ -23,9 +23,10 @@ use ares_cuda::CacheFormat;
 use ares_gguf::Gguf;
 use ares_gpu::GpuDevice;
 use ares_model::dense::{
-    Dense, EmbeddingReport, Estimate, Footprint, Options, Placement, Shape, Spread,
-    checkpoint_bytes, draft_window_limit, fit_shares,
+    Dense, EmbeddingReport, Estimate, Footprint, Options, Placement, Spread, checkpoint_bytes,
+    draft_window_limit, fit_shares,
 };
+use ares_model::pipeline::Shape;
 use ares_model::qwen4exp::device::MixtureGpu;
 use ares_model::vision::{self, Projector};
 use ares_runtime::{Backend, Runtime, worth};

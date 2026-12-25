@@ -40,10 +40,10 @@ use std::sync::Arc;
 use ares_runtime::Split;
 
 use crate::blocks::head::HeadView;
-use crate::dense::Shape;
-use crate::dense::shape::LayerKind;
-use crate::dense::tensors::{MixerTensors, Tensors};
 use crate::files::Matrix;
+use crate::pipeline::Shape;
+use crate::pipeline::shape::LayerKind;
+use crate::pipeline::tensors::{MixerTensors, Tensors};
 
 /// Inner rows of the feed-forward part per unit of a tensor split: the block
 /// of the quantized types, so that the columns of the down projection a device
@@ -202,7 +202,7 @@ pub(super) fn block_parts(w: &Tensors<'_>, layer: usize) -> (u64, u64) {
 }
 
 /// The stored bytes of layer `l`: of its mixer and of its feed-forward part.
-pub(super) fn layer_parts(l: &crate::dense::LayerTensors<'_>) -> (u64, u64) {
+pub(super) fn layer_parts(l: &crate::pipeline::LayerTensors<'_>) -> (u64, u64) {
     // A residual of several streams reads and writes each half through a stream mixer of its
     // own, which goes with the half.
     let (mixer_streams, ffn_streams) = l
@@ -254,9 +254,9 @@ pub(super) fn block_whole_parts(w: &Tensors<'_>, layer: usize) -> (u64, u64) {
 
 /// The stored bytes of a draft block of the model's own kind: its layer, its input's
 /// projections (columns of a stored matrix) and its final mixer.
-pub(super) fn streams_block_bytes(b: &crate::dense::StreamsBlockTensors<'_>) -> u64 {
+pub(super) fn streams_block_bytes(b: &crate::pipeline::StreamsBlockTensors<'_>) -> u64 {
     let (mixer, ffn) = layer_parts(&b.layer);
-    let columns = |c: &crate::dense::Columns<'_>| {
+    let columns = |c: &crate::pipeline::Columns<'_>| {
         (matrix_bytes(&c.matrix) * c.columns.len() as u64).div_ceil(c.matrix.cols().max(1) as u64)
     };
     mixer
@@ -267,7 +267,7 @@ pub(super) fn streams_block_bytes(b: &crate::dense::StreamsBlockTensors<'_>) -> 
 }
 
 /// The stored bytes of a stream mixer's matrices.
-pub(super) fn stream_mixer_bytes(m: &crate::dense::tensors::StreamMixerTensors<'_>) -> u64 {
+pub(super) fn stream_mixer_bytes(m: &crate::pipeline::tensors::StreamMixerTensors<'_>) -> u64 {
     matrix_bytes(&m.down) + matrix_bytes(&m.up) + m.inject.as_ref().map_or(0, matrix_bytes)
 }
 
@@ -581,7 +581,7 @@ mod tests {
     /// The shape of Qwen3.8-27B: 64 blocks, every fourth with attention of 4
     /// KV heads, recurrent blocks of 16 key heads.
     fn config_27b() -> Shape {
-        use crate::dense::shape::{Attention, LayerKind, Recurrent, Rope};
+        use crate::pipeline::shape::{Attention, LayerKind, Recurrent, Rope};
         let kind = |layer: usize| match (layer + 1).is_multiple_of(4) {
             true => LayerKind::Attention { indexer: None },
             false => LayerKind::Recurrent,
@@ -700,7 +700,7 @@ mod tests {
         // cards here (0.584 of 4 heads: 2.3) and an attention share of 0.625 (2.5).
         let mut c = config_27b();
         let indexer =
-            crate::dense::shape::Indexer { n_head: 16, key_dim: 256, block: 4, top_k: 2048 };
+            crate::pipeline::shape::Indexer { n_head: 16, key_dim: 256, block: 4, top_k: 2048 };
         for kind in c.layers.iter_mut() {
             if let LayerKind::Attention { indexer: at } = kind {
                 *at = Some(indexer);

@@ -280,7 +280,7 @@ fn a_dense_file_loads_with_a_dense_feed_forward_part_in_every_layer_and_its_bloc
 /// what Qwen4 adds (a row of the streams, the indexer's pooled keys of a page and its carry).
 #[test]
 fn the_dense_shape_of_a_dense_qwen4_is_its_configuration() {
-    use ares_model::dense::LayerKind;
+    use ares_model::pipeline::LayerKind;
     let model = dense(3, false);
     let gguf = open("shape", &model.bytes());
     let config = Config::from_gguf(&gguf).expect("config");
@@ -318,7 +318,7 @@ fn the_dense_shape_of_a_dense_qwen4_is_its_configuration() {
 /// feed-forward parts; a file with the n-gram block or with experts is refused by name.
 #[test]
 fn the_dense_tensors_of_a_dense_qwen4_are_the_files_tensors() {
-    use ares_model::dense::MixerTensors;
+    use ares_model::pipeline::MixerTensors;
     use ares_model::qwen4exp::weights::Mixer;
     let model = dense(4, false);
     let gguf = open("tensors", &model.bytes());

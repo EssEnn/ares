@@ -41,13 +41,13 @@ pub(crate) use crate::blocks::arena::read_matrix;
 use crate::blocks::arena::{self, ALIGN, Ranges, Reader, Source, columns_in, gather};
 use crate::blocks::head::runs_of;
 use crate::blocks::rows::TableShape;
-use crate::dense::Shape;
-use crate::dense::tensors::{
+use crate::files::Matrix;
+use crate::lora::LoraSet;
+use crate::pipeline::Shape;
+use crate::pipeline::tensors::{
     AttentionTensors, Columns, DraftBlock, GateTensors, InboundTensors, MixerTensors, MtpTensors,
     StreamMixerTensors, Tensors,
 };
-use crate::files::Matrix;
-use crate::lora::LoraSet;
 use crate::pipeline::weights::{self, Arena, Item, LoraEmbed, LoraGroup};
 
 pub(crate) use crate::pipeline::weights::{

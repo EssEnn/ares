@@ -3,13 +3,13 @@
 
 use ares_gguf::Gguf;
 
-use crate::dense::tensors::{
-    AttentionTensors, FfnTensors, GateTensors, LayerTensors, MixerTensors, Tensors,
-};
 pub use crate::files::Matrix;
 use crate::files::Table;
 use crate::muse_glimmer::config::Config;
 use crate::muse_glimmer::error::Result;
+use crate::pipeline::tensors::{
+    AttentionTensors, FfnTensors, GateTensors, LayerTensors, MixerTensors, Tensors,
+};
 
 const OF: &str = "the muse-glimmer architecture";
 

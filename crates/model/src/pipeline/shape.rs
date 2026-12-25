@@ -373,7 +373,7 @@ impl Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dense::shape::{Attention, LayerKind, Recurrent, Rope};
+    use crate::pipeline::shape::{Attention, LayerKind, Recurrent, Rope};
 
     fn sliding_shape(n_ctx: usize) -> Shape {
         Shape {

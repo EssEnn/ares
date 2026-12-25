@@ -780,8 +780,8 @@ impl Config {
     /// on every attention layer, the recurrent output gated by the sigmoid (llama.cpp's, which
     /// the reference takes; the GGUF has no key for it), and each layer's dense width, 0 for a
     /// layer of experts.
-    pub fn shape(&self) -> crate::dense::Shape {
-        use crate::dense::shape::{self, LayerKind};
+    pub fn shape(&self) -> crate::pipeline::Shape {
+        use crate::pipeline::shape::{self, LayerKind};
         let ix = &self.indexer;
         let indexer = shape::Indexer {
             n_head: ix.n_head,
@@ -790,7 +790,7 @@ impl Config {
             top_k: ix.top_k,
         };
         let (a, r) = (&self.attention, &self.recurrent);
-        crate::dense::Shape {
+        crate::pipeline::Shape {
             layers: self
                 .attention_layers
                 .iter()

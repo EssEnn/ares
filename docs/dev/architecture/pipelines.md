@@ -103,8 +103,8 @@ The dense pipeline reads the description and nothing else: `Dense`, `Estimate`, 
 
 | Item | What it is |
 | --- | --- |
-| `dense::Shape` (`shape.rs`) | Width, vocabulary, context, norm epsilon, rotary parameters; per layer its kind (recurrent with the delta rule's shape and its output gate, `Recurrent::gate`; attention with heads, K/V heads, head size and an optional indexer), its sliding window, whether it rotates, and its feed-forward width; the residual's streams and their mixer's rank; a norm of the embeddings, the epsilon of post-norms, the scale and soft cap of the logits; the MTP layers. Placement, the estimate, page and checkpoint bytes and the scratch read only this. |
-| `dense::Tensors` (`tensors.rs`) | The tensors by role: embedding, head, per layer `LayerTensors` (norms, post-norms, mixer, feed-forward, `streams`), `head_mixer`, the indexer's, the MTP layer. A role a model may lack is an `Option`, so there is no flag beside it that could disagree: post-norms, the norms of the query and key heads. The output gate of an attention is in the queries' matrix, in one of its own, or not there (`GateTensors`). How a role is cut under a tensor split is the pipeline's. |
+| `pipeline::Shape` (`pipeline/shape.rs`) | Width, vocabulary, context, norm epsilon, rotary parameters; per layer its kind (recurrent with the delta rule's shape and its output gate, `Recurrent::gate`; attention with heads, K/V heads, head size and an optional indexer), its sliding window, whether it rotates, and its feed-forward width; the residual's streams and their mixer's rank; a norm of the embeddings, the epsilon of post-norms, the scale and soft cap of the logits; the MTP layers. Placement, the estimate, page and checkpoint bytes and the scratch read only this. |
+| `pipeline::Tensors` (`pipeline/tensors.rs`) | The tensors by role: embedding, head, per layer `LayerTensors` (norms, post-norms, mixer, feed-forward, `streams`), `head_mixer`, the indexer's, the MTP layer. A role a model may lack is an `Option`, so there is no flag beside it that could disagree: post-norms, the norms of the query and key heads. The output gate of an attention is in the queries' matrix, in one of its own, or not there (`GateTensors`). How a role is cut under a tensor split is the pipeline's. |
 
 What follows from the description is asked of it, not declared:
 
@@ -293,7 +293,7 @@ pass a device's largest buffer is refused by that buffer, also beside other mode
   the limit reads device-made lists (`ares_gpu::Plan::listed` over
   `blocks::indexer::listed_rows`, the same rows the mixture builds). The indexer's kernels take
   any width (#254).
-- **The MTP block** is `dense::DraftBlock::Streams`: its input's projections, an attention
+- **The MTP block** is `pipeline::DraftBlock::Streams`: its input's projections, an attention
   layer of the model's kind with its indexer and a dense feed-forward, its final mixer. The part
   that holds the head opens it as a part of one layer beside it. Its cells and pooled keys lie
   in the model's pages; its indexer's carry in its slots, saved and put back around a chain's

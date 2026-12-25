@@ -8,7 +8,7 @@
 
 use ares_gguf::{Gguf, GgufBuilder};
 
-use crate::dense::{DraftBlock, Shape, Tensors};
+use crate::pipeline::{DraftBlock, Shape, Tensors};
 use crate::qwen4exp::MtpWeights;
 use crate::{muse_glimmer, qwen4exp, qwen35};
 
