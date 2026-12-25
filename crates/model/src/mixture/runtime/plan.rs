@@ -366,7 +366,7 @@ pub(super) fn mtp_block_options(part: &Options) -> Options {
 
 /// The bytes of K and V the MTP block adds to a page beyond VRAM, in host
 /// memory beside the model's ([`page_parts`]), when the model's parts are
-/// opened with `opts`.
+/// opened with `opts`. They do not depend on its experts, so the model's stand in for them.
 pub fn mtp_page_bytes(config: &Shape, opts: &Options) -> Result<u64, OpenError> {
     let block = config.draft_block(FeedForward::Experts(config.experts()));
     let frame =

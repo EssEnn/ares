@@ -41,7 +41,7 @@ use ares_tokenizer::{ChatOptions, Tokenizer};
 use super::feed::{Fill, Layout, MtpExperts};
 use super::flow::{Flow, wide_wait_us};
 use super::misses::WideStats;
-use super::mtp::{MtpDrafted, MtpReport, MtpTimes, Watch};
+use super::mtp::{MtpDrafted, MtpReport, MtpTimes, Watch, block_shape};
 use super::ngram;
 use super::open::PartReport;
 use super::options::ModelOptions;
@@ -57,7 +57,6 @@ use crate::blocks::step;
 use crate::chat::ModelText;
 use crate::mixture::{describe, indexer_of};
 use crate::pipeline::model::{self, text_half};
-use crate::pipeline::shape::FeedForward;
 use crate::pipeline::{DraftBlock, Shape, StreamsBlockTensors, Tensors};
 use crate::vision::Projector;
 
@@ -586,7 +585,7 @@ impl<B: MixtureGpu> Mixture<B> {
         let (layout, _map) = Layout::new(&self.gguf, c, &weights, &self.placement, Some(&layer))?;
         // What the block keeps of a sequence (its slot and the carry) and of
         // a page (its K/V group and pooled keys), next to the head's part.
-        let block = c.draft_block(FeedForward::Experts(c.experts()));
+        let block = block_shape(c, &head);
         let block_opts = plan::mtp_block_options(&self.opts.part);
         let frame = Frame::new(&block, &block_opts, &PartShape::whole(&block, 0..1, true), 1)?;
         // The block's K and V of a far page lie in host memory beside the model's.

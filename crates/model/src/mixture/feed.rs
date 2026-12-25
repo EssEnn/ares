@@ -898,10 +898,11 @@ impl<B: MixtureGpu> Feed<B> {
     /// slots go, before the first step: the block's router runs for every
     /// link of a chain, and the first chains of a server decide what the
     /// conductor takes a link to cost. No step may run meanwhile.
-    pub(super) fn fill_mtp(&mut self, n_experts: usize) -> Result<(), Error> {
+    pub(super) fn fill_mtp(&mut self) -> Result<(), Error> {
         if !self.mtp {
             return Ok(());
         }
+        let n_experts = self.layout.shapes[0].n_experts as usize;
         let (vram, ram) = self.store.slots(0);
         let order: Vec<u32> = (0..(vram + ram).min(n_experts) as u32).collect();
         self.fill_lists(&[(0, order)])?;

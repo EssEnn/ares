@@ -168,7 +168,7 @@ pub(crate) fn key_head_unit(c: &Shape, r: &RecurrentTensors<'_>) -> usize {
 }
 
 /// The shape of the routed experts `moe`, of which a token uses `used`: the number and the sizes are
-/// those of the matrices, so a draft block may have other experts than the model.
+/// those of the matrices, as `mtp::block_shape` says them of a draft block.
 pub(super) fn expert_shape(moe: &ExpertTensors<'_>, used: usize) -> ExpertShape {
     let gate = moe.gate.expert(0);
     ExpertShape {

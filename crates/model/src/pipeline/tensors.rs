@@ -10,6 +10,7 @@
 
 use std::ops::Range;
 
+use super::shape::Experts;
 use crate::files::{ExpertStack, Matrix};
 
 /// Every tensor of a model that its pipeline reads. The rows of an n-gram table are none of them
@@ -239,6 +240,17 @@ impl ExpertTensors<'_> {
     /// The stored bytes of one routed expert.
     pub fn expert_bytes(&self) -> u64 {
         [&self.gate, &self.up, &self.down].iter().map(|stack| stack.expert_bytes() as u64).sum()
+    }
+
+    /// The numbers of these experts, of which a token uses `used`: a draft block's own, which no
+    /// key of the model's file has to say.
+    pub fn numbers(&self, used: usize) -> Experts {
+        Experts {
+            count: self.gate.n_expert(),
+            used,
+            ff: self.gate.expert(0).rows(),
+            shared_ff: self.shared.ffn.gate.rows(),
+        }
     }
 }
 

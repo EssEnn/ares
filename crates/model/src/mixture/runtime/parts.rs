@@ -669,7 +669,7 @@ impl<B: MixtureGpu> Mixture<B> {
         }
         if build.mtp {
             feed.set_mtp();
-            feed.fill_mtp(c.experts().count)?;
+            feed.fill_mtp()?;
         }
         let o = &self.opts.part;
         let io_cpus = feed.store.io_cpus().to_vec();

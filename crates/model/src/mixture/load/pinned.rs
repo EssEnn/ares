@@ -15,6 +15,7 @@ use ares_io::ExpertMap;
 use sha2::{Digest, Sha256};
 
 use super::super::feed::{self, MtpExperts};
+use super::super::mtp::block_shape;
 use super::super::part::Options;
 use super::super::placement::{DeviceMemory, Placement, TensorChoice};
 use super::super::runtime::{
@@ -195,7 +196,7 @@ fn lines_of(file: &File) -> Vec<String> {
     placements(&mut lines, file, (&c, &w, block.as_ref()), &opts, "cuda", &memory.map(cuda), 46);
     placements(&mut lines, file, (&c, &w, block.as_ref()), &opts, "vulkan", &memory.map(vulkan), 0);
     if let Some((mtp, block)) = &block {
-        let one = c.draft_block(c.ff[0]);
+        let one = block_shape(&c, block);
         let mut layout = Layout { arena: Arena::sizing(None) };
         let whole = LayerShare::whole(&one, 0);
         let layer = layout.layer(&one, 0, &block.layer, Role::Whole, &whole).unwrap();
