@@ -41,8 +41,8 @@ const KNOWN_KEYS: &[&str] = &[
     "nextn_predict_layers",
 ];
 
-/// The parts of the shape a `qwen35` model shares with every dense model: the
-/// dense pipeline's (`crate::pipeline::shape`), which [`Config::shape`] fills.
+/// The parts of the shape a `qwen35` model shares with every other: the
+/// description's (`crate::pipeline::shape`), which [`Config::shape`] fills.
 pub use crate::pipeline::shape::{Attention, Recurrent, Rope};
 
 /// Everything a `qwen35` model is made of that is not a weight.

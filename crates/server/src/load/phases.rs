@@ -9,7 +9,7 @@
 //! 3. **budget**: the host RAM the engine may use, and what the runtime starts with;
 //! 4. **start**: the weights to the devices and the engine started (`start.rs`), with the
 //!    runtime's own warm-up: its first steps, and for a dense model the price of a step;
-//! 5. **warm-up**: a mixture's tiers of experts filled before the first request (`qwen4exp/
+//! 5. **warm-up**: a mixture's tiers of experts filled before the first request (`mixture/
 //!    tiers.rs`); a dense model has no such phase;
 //! 6. **prices**: the price of a step, measured once the model serves as it will (a mixture's,
 //!    after its warm-up); a dense model's was measured in its start, and its line follows there;
