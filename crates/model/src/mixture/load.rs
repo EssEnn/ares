@@ -35,6 +35,9 @@ use crate::qwen4exp::weights::{
     Layer, Matrix, Mixer, MtpWeights, Projection, RecurrentWeights, StreamMixer, Weights,
 };
 
+#[cfg(test)]
+mod pinned;
+
 /// What a part is to the residual streams of the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
