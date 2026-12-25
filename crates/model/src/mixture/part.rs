@@ -53,10 +53,10 @@ use std::sync::Arc;
 
 use ares_core::{GgmlType, Ledger};
 use ares_gpu::{
-    ActivationForm, Arrival, Arrivals, AttentionShape, CacheFormat, CommitSet, Departure,
-    Departures, DevicePtr, ENTRY_CELLS, ExpertChoice, ExpertSample, ExpertShape, KeptRows,
-    KeyFormat, ListHandOver, ListedRow, MAX_BATCH, MixerMatrix, Precision, ReadWrite, RopeParams,
-    Route, Segment, SelectionRule, StateFormat, StepDims, StepRecord, WeightLayout,
+    ActivationForm, Arrival, Arrivals, CacheFormat, CommitSet, Departure, Departures, DevicePtr,
+    ENTRY_CELLS, ExpertChoice, ExpertSample, ExpertShape, KeptRows, KeyFormat, ListHandOver,
+    ListedRow, MAX_BATCH, MixerMatrix, OutputGate, Precision, ReadWrite, RopeParams, Route,
+    Segment, SelectionRule, StateFormat, StepDims, StepRecord, WeightLayout,
 };
 use ares_quant::act;
 use ares_runtime::expert_store::cpu::act_bytes as cpu_act_bytes;
@@ -613,7 +613,10 @@ pub struct Part<B: MixtureGpu = Cuda> {
     mixer: Mixer,
     n_vocab: u32,
     rope: RopeParams,
-    attn_shape: AttentionShape,
+    /// The width of an attention head.
+    attn_head_dim: u32,
+    /// How the gated norm of a recurrent block gates its output ([`crate::pipeline::shape::Recurrent::gate`]).
+    gate: OutputGate,
     /// The scratch the part keeps for good, laid out as `f.own`.
     scratch: B::DeviceBuffer,
     /// Where the scratch of the running step starts: `scratch`, or the VRAM
@@ -1152,16 +1155,11 @@ impl<B: MixtureGpu> Part<B> {
                 dim: a.rope.dim as u32,
                 freq_base: a.rope.freq_base,
                 sections: a.rope.sections.map(|s| s as u32),
-                normal: false,
+                normal: a.rope.normal,
                 yarn: a.rope.yarn.map(|y| y.device(a.rope.dim, a.rope.freq_base)),
             },
-            attn_shape: AttentionShape {
-                n_head: a.n_head as u32,
-                n_kv_head: a.n_head_kv as u32,
-                head_dim: a.head_dim as u32,
-                separate_gate: false,
-                normal_rope: false,
-            },
+            attn_head_dim: a.head_dim as u32,
+            gate: c.recurrent.gate,
             base: scratch.ptr(),
             scratch,
             lent_s,

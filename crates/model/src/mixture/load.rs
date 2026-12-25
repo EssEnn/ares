@@ -354,8 +354,8 @@ impl<'g> Layout<'g> {
                     out,
                     q_norm,
                     k_norm,
-                    rope: true,
-                    normal_rope: false,
+                    rope: c.rotates(layer),
+                    normal_rope: ac.rope.normal,
                     indexer,
                 })
             }

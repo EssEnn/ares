@@ -285,8 +285,9 @@ impl Pipeline for MixtureLoad<'_> {
         // The longest sequence, as the load serves it (YaRN past the trained context, #344);
         // the default context stays the file's own, as in the dense pipeline.
         let (trained, file) = (config.n_ctx as u32, config.attention.rope.yarn);
-        let longest_request = super::served_context(options, trained, file, true);
-        super::log_rope(options, trained, file, true, longest_request);
+        let scalable = config.rotates_whole_context();
+        let longest_request = super::served_context(options, trained, file, scalable);
+        super::log_rope(options, trained, file, scalable, longest_request);
         let mut planning = Planning::<D::Gpu> {
             options,
             site,
@@ -1965,8 +1966,8 @@ pub(super) fn outlook(
     let model_context = config.n_ctx as u32;
     // The longest sequence, as the load serves it (YaRN past the trained context, #344), without
     // the load's lines: an outlook estimates and says nothing of the rotation.
-    let longest_request =
-        super::served_context(options, model_context, config.attention.rope.yarn, true);
+    let (file, scalable) = (config.attention.rope.yarn, config.rotates_whole_context());
+    let longest_request = super::served_context(options, model_context, file, scalable);
     let memory: Vec<DeviceMemory> = devices
         .iter()
         .map(|device| {
