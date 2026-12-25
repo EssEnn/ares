@@ -777,7 +777,7 @@ fn ram_source(ram: &SlotSet, stats: &mut StoreStats, expert: u32) -> Source {
 /// rounded up (the matrix need not start on a block). What the store lays its RAM slots out
 /// with, for plans of memory made before it exists.
 ///
-/// At least [`RAM_MATRIX_ALIGN`] bytes count as a block: a file system without direct reads is read
+/// At least `RAM_MATRIX_ALIGN` bytes count as a block: a file system without direct reads is read
 /// byte by byte (block 1), and kernels that read an expert where it lies in RAM (`far.rs`) need
 /// its matrices as aligned as a slot of the device has them.
 pub fn ram_matrix_bytes(len: usize, block: usize) -> usize {
