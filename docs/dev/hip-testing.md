@@ -9,17 +9,17 @@ Ares's kernels compile for AMD's cards and the server drives them through ROCm's
 | Compiles | yes | yes | yes |
 | Computes right in an emulator ([what was checked](architecture/hip.md#what-has-been-checked)) | yes | yes | no emulator |
 | Ran on a card | yes, below | **wanted** | **wanted** |
-| Speed beside Vulkan | **wanted** | **wanted** | **wanted** |
+| Speed beside Vulkan | below | **wanted** | **wanted** |
 
 | What ran on a card | Result |
 | --- | --- |
 | RX 9070 XT (gfx1201), ROCm 10.2, Linux 7.3.8, at `43599a4` (2026-12-24, by a tester) | The self-check passed. Of the tests of step 2, four failed, none for a wrong product: three expected of the card what is not so, and one read an address while the host was writing it, which AMD's kernels no longer do. One never ran, since that fault ended the process: `the_kernels_a_device_chooses_wait_for_missing_and_claimed_experts` (in `t experts`). All others passed. Qwen3.5-0.8B and Qwen4-35B-A3B with its MTP drafter answered as through Vulkan |
+| The same card at `f2184fe` (2026-12-25) | `t gpu`, `t attention` and `t experts` passed, all of each. The 35B through HIP against Vulkan: prompts 2 160 against 1 660 tokens/s, loads 14 against 22 s, decode 52 to 59 against 60 to 70 tokens/s ([why](experiments/hip-decode.md)) |
 
 **What helps most now:**
 
-1. With an RX 9000: [step 6](#6-speed-once-the-answers-are-right), HIP beside Vulkan and
-   `ARES_TEST_HIP_GRAPHS=1`; and the tests changed since that run: `t gpu`, `t attention`,
-   `t experts` of step 2, with the one that never ran.
+1. With an RX 9000: the decode of the 35B, which was slower than through Vulkan
+   ([what we found](experiments/hip-decode.md)): [step 7](#7-the-decode-of-the-mixture).
 2. With an RX 7000 or 6000: the steps from the first on.
 
 **Before you start.**
@@ -150,8 +150,7 @@ Ask as in step 4: a short question, a text of 8000 tokens or more, a second turn
 
 ### 6. Speed, once the answers are right
 
-Nobody knows yet whether HIP is faster than Vulkan on any card; that decides whether the server ever
-takes it by itself. With nothing else on the card, on the 35B (step 5) and on a dense model that fits
+Whether HIP is as fast as Vulkan decides whether the server ever takes it by itself. With nothing else on the card, on the 35B (step 5) and on a dense model that fits
 (step 4; a 27B says more than the 0.8B):
 
 - the same three requests through `--devices ROCm0` and `--devices Vulkan0`, a text of 8000 tokens or
@@ -170,6 +169,29 @@ one thing; each is set in front of the command of step 4 or 5, and a server with
 | `ARES_TEST_HIP_AHEAD=1` | step 5: a layer whose every expert is in VRAM or in RAM is enqueued without waiting for the host |
 | `ARES_TEST_HIP_AHEAD=1 ARES_TEST_HIP_GRAPHS=1` | step 5: the same, and a step all of whose layers are so is recorded as HIP graphs |
 | `ARES_TEST_HIP_READ_ONE=1` | step 5: the mixers read in one launch. The step may hang: last, if at all |
+
+### 7. The decode of the mixture
+
+On the first card HIP read prompts 30 % faster than Vulkan and decoded the 35B 15 to 20 % slower. Its
+load had priced the experts in RAM wrongly, so that the CPU computed them where the card could have
+read them itself. Each line below is a server started afresh, with the three requests of step 5, run
+twice, with nothing else on the card. In this order; stop at the first that fails or whose answers are
+wrong:
+
+```sh
+s() { target/release/ares --model qwen4-35b-a3b --devices ROCm0 --drafters mtp --context 32768 \
+    --ram 20G --port 8000 --step-profile 64 --log-file "$@"; }
+s 35b-hip.log                                                         # what the server does by itself
+ARES_TEST_READ_IN_RAM=never s 35b-hip-never.log                       # the way it was before
+ARES_TEST_HIP_AHEAD=1 s 35b-hip-ahead.log
+ARES_TEST_HIP_AHEAD=1 ARES_TEST_HIP_GRAPHS=1 s 35b-hip-graphs.log
+s 35b-hip-15g.log --vram 15G                                          # as much VRAM as Vulkan takes
+```
+
+We look at the line `experts in RAM on ROCm0: ...`, which must end in `read where they lie` and price
+"served over the link" no lower than its upload; the `eval time` lines; what the step profile says
+behind `the mixture:`; and whether the answers begin alike. Send the whole logs. After a memory fault
+do not go on ([before you start](#testing-an-amd-card-through-hip)).
 
 ## What a failure would tell
 
