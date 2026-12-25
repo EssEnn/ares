@@ -4,8 +4,9 @@
 //! cells an indexer selects, and a hashed n-gram embedding. The specification
 //! is `docs/dev/studies/qwen4exp-architecture.md`. A file of the architecture
 //! with a dense feed-forward part in place of the experts is the dense Qwen4
-//! (Qwen4-27B, `docs/dev/studies/qwen4-dense.md`): the same architecture, which
-//! the mixture pipeline refuses by name ([`Config::mixture_only`]).
+//! (Qwen4-27B, `docs/dev/studies/qwen4-dense.md`): the same architecture. What a
+//! pipeline reads of a file is its description ([`crate::architectures`]);
+//! [`Config`] and [`Weights`] read the file for it, and for the CPU reference.
 
 pub mod config;
 mod error;

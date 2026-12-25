@@ -32,12 +32,12 @@ use super::super::placement::PartPlan;
 use super::super::prune::PruneMask;
 use super::super::resume::Resume;
 use super::device::MixtureDevice;
-use super::{Mixture, pass, widest_rows};
+use super::{Mixture, block_of, pass, widest_rows};
 use crate::blocks::far::{FarPool, FarPools, FarTotals};
 use crate::mixture::backend::prelude::*;
+use crate::pipeline::Tensors;
 use crate::pipeline::away::{Away, AwayReport, DraftHead};
 use crate::pipeline::meeting::Meeting;
-use crate::qwen4exp::weights::{MtpWeights, Weights};
 use crate::vision::TowerAt;
 use ares_gpu::Cuda;
 
@@ -154,10 +154,10 @@ impl<B: MixtureGpu> Mixture<B> {
         self.check_setup(&cx)?;
         let mut part_options = self.opts.part.clone();
         part_options.lora = self.lora_set.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (c, o) = (&self.config, &part_options);
+        let (c, o) = (&self.shape, &part_options);
         let (index, n) = (cx.index, self.placement.n_devices());
         let tower = self.open_tower(&mut cx)?;
-        let weights = Weights::load(&self.gguf, c).map_err(|e| invalid(e.to_string()))?;
+        let weights = self.tensors().map_err(|e| invalid(e.to_string()))?;
         let mut part = open::open_part::<B>(
             c,
             &weights,
@@ -309,7 +309,7 @@ impl<B: MixtureGpu> Mixture<B> {
         self.note_lora_part(&part)?;
         // The checkpoints of this device: what the model said it keeps of a
         // sequence here is what it copies.
-        let feeds = part.ngram_layer().map_or(0, |_| ngram::saved_bytes(c.ngram.as_ref()));
+        let feeds = part.ngram_layer().map_or(0, |_| ngram::saved_bytes(c.lookup.as_ref()));
         let resume = Resume::open(cx.device, cx.ram, cx.checkpoints, &part, block.as_ref(), feeds)?;
         if resume.bytes() != self.declared[index].checkpoint {
             return Err(invalid(format!(
@@ -393,8 +393,9 @@ impl<B: MixtureGpu> Mixture<B> {
         if index != self.head_device() {
             return Ok(None);
         }
-        let c = &self.config;
-        let head = MtpWeights::load(draft, c).map_err(|e| invalid(e.to_string()))?;
+        let c = &self.shape;
+        let head =
+            block_of(self.architecture, draft, &self.gguf).map_err(|e| invalid(e.to_string()))?;
         let block = MtpBlock::open(
             c,
             &head,
@@ -420,13 +421,13 @@ impl<B: MixtureGpu> Mixture<B> {
         part: &mut Part<B>,
         index: usize,
         cx: &mut DeviceContext<'_, B>,
-        weights: &Weights<'_>,
+        weights: &Tensors<'_>,
     ) -> Result<Option<Arc<crate::blocks::rows::HostTable>>, ModelError> {
         let Some(file) = &self.dflash else { return Ok(None) };
         if index != self.head_device() {
             return Ok(None);
         }
-        let c = &self.config;
+        let c = &self.shape;
         let mut mask = vec![0f32; c.n_embd];
         self.rows.decode(file.config.mask_token, &mut mask)?;
         let away = match &self.draft_device {
@@ -437,7 +438,7 @@ impl<B: MixtureGpu> Mixture<B> {
                     cx.max_slots,
                 );
                 let mut away = Away::open(cx.device, on, to, back)?;
-                let head = DraftHead::upload(on, &mut away.ledger, &weights.output, &self.view)?;
+                let head = DraftHead::upload(on, &mut away.ledger, weights.head(), &self.view)?;
                 Some((away, head))
             }
             None => None,
@@ -447,7 +448,7 @@ impl<B: MixtureGpu> Mixture<B> {
             cx.device,
             cx.ledger,
             cx.max_slots,
-            c.n_layer,
+            c.n_layer(),
             c.n_vocab,
             self.view.rows,
             mask,
@@ -467,21 +468,19 @@ impl<B: MixtureGpu> Mixture<B> {
     fn plan_store(&self, build: &mut Build<B>, ram: &PinnedRam) -> Result<(), ModelError> {
         let hosts: Vec<_> = build.devices.iter().flatten().map(|d| d.host()).collect();
         super::super::feed::one_tier_reachable(&hosts)?;
-        let (c, layout) = (&self.config, &self.layout);
+        let (c, layout) = (&self.shape, &self.layout);
         let vram = layout.slot_vram(&self.placement, &build.room);
         let reader = super::super::feed::reader(&self.gguf, self.mtp.as_deref())?;
         let head = self
             .mtp
             .as_ref()
-            .map(|draft| MtpWeights::load(draft, c))
+            .map(|draft| block_of(self.architecture, draft, &self.gguf))
             .transpose()
             .map_err(|e| invalid(e.to_string()))?;
-        let mtp_experts = self.mtp.as_ref().zip(head.as_ref()).map(|(gguf, weights)| MtpExperts {
-            gguf,
-            weights,
-            device: self.head_device(),
-        });
-        let map = expert_map(&self.gguf, c, layout.per_layer, mtp_experts.as_ref())?;
+        let mtp_experts =
+            head.as_deref().map(|block| MtpExperts { block, device: self.head_device() });
+        let weights = self.tensors().map_err(|e| invalid(e.to_string()))?;
+        let map = expert_map(&self.gguf, &weights, layout.per_layer, mtp_experts.as_ref());
         // The tier is planned for all it can ever hold, what the limit
         // leaves and the experts without a slot in VRAM can use, and
         // starts with what it may hold now. Staging is sized for the
@@ -517,7 +516,7 @@ impl<B: MixtureGpu> Mixture<B> {
                     "{e}. Every device holds a share of the experts of each of the {} layers; \
                      with the layers split between the devices (--split layer) each holds the \
                      slots of its own layers only",
-                    c.n_layer
+                    c.n_layer()
                 )
             } else {
                 e.to_string()
@@ -543,7 +542,7 @@ impl<B: MixtureGpu> Mixture<B> {
         ram: &PinnedRam,
         device: &B::Device,
     ) -> Result<(), ModelError> {
-        let (c, layout, n) = (&self.config, &self.layout, self.placement.n_devices());
+        let (c, layout, n) = (&self.shape, &self.layout, self.placement.n_devices());
         let serve = self.opts.serve;
         let PlanBox { plan, map, reader, ram_start } =
             build.plan.take().ok_or_else(|| invalid("no plan was made"))?;
@@ -723,7 +722,7 @@ impl<B: MixtureGpu> Mixture<B> {
     /// the own rows or, where that costs the pass no rows, of as many rows as
     /// the slots lend the scratch for (#409).
     fn lend(&self, build: &mut Build<B>, store: &ExpertStore<Slots<B>>) -> Result<(), ModelError> {
-        let (c, o, n) = (&self.config, &self.opts.part, self.placement.n_devices());
+        let (c, o, n) = (&self.shape, &self.opts.part, self.placement.n_devices());
         let own = o.own_rows();
         for (d, lendable) in build.lendable.iter_mut().enumerate().take(n) {
             *lendable = store.lendable_pieces(d);

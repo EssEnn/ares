@@ -11,8 +11,8 @@ use ares_io::{Class, Completion, Reader, RowGather, RowReader, RowTable};
 use ares_runtime::SequenceFault;
 
 use super::Error;
+use crate::pipeline::Shape;
 use crate::pipeline::shape::Lookup;
-use crate::qwen4exp::Config;
 
 /// The bytes a checkpoint keeps of what the feed knows of a sequence, for a
 /// model with the n-gram block `ngram` ([`NgramFeed::save`]).
@@ -104,12 +104,12 @@ impl NgramFeed {
     /// whose I/O thread runs on `io_cpus` (none: where the scheduler puts it).
     pub(super) fn open(
         gguf: &Gguf,
-        c: &Config,
+        c: &Shape,
         cache: usize,
         slots: u32,
         io_cpus: &[usize],
     ) -> Result<Self, Error> {
-        let rows = match &c.ngram {
+        let rows = match &c.lookup {
             Some(_) => {
                 let info = gguf
                     .tensor(Lookup::TABLE)
@@ -123,7 +123,7 @@ impl NgramFeed {
             None => None,
         };
         Ok(Self {
-            ngram: c.ngram.clone(),
+            ngram: c.lookup.clone(),
             rows,
             gather: RowGather::new(),
             ahead: Vec::new(),
@@ -671,16 +671,16 @@ mod tests {
         assert_eq!(feed.sequences[0].recent, vec![10, 30]);
     }
 
-    /// A feed of the synthetic model's table, and its config.
-    fn feed_with_table(name: &str) -> (NgramFeed, Config) {
+    /// A feed of the synthetic model's table, and its shape.
+    fn feed_with_table(name: &str) -> (NgramFeed, Shape) {
         let path = std::env::temp_dir().join(format!("ngram-{name}-{}.gguf", std::process::id()));
         std::fs::write(&path, crate::qwen4exp::synthetic::Synthetic::small(1).bytes()).unwrap();
         let gguf = Gguf::open(&path).unwrap();
-        let config = Config::from_gguf(&gguf).unwrap();
+        let (_, shape) = super::super::describe(&gguf).unwrap();
         // The reader opens the file again; it reads on from what it opened.
-        let feed = NgramFeed::open(&gguf, &config, 0, 2, &[]).unwrap();
+        let feed = NgramFeed::open(&gguf, &shape, 0, 2, &[]).unwrap();
         let _ = std::fs::remove_file(&path);
-        (feed, config)
+        (feed, shape)
     }
 
     fn wait(feed: &mut NgramFeed) -> Vec<u8> {

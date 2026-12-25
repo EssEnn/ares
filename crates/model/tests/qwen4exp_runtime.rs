@@ -508,18 +508,18 @@ fn submit_sampled(
 /// test compares with the session's answer, whose experts all have slots, is
 /// therefore an answer from a store that was filled.
 fn warm<B: MixtureGpu>(model: &Mixture<B>) {
-    let n_experts = model.config().experts().count as u32;
+    let n_experts = model.shape().experts().count as u32;
     model
         .fill(&mut |_| (0..n_experts).collect())
         .expect("the parts are open")
         .expect("the tiers fill");
     let (vram_slots, _, _) = model.expert_slots().expect("the parts are open");
     assert!(
-        vram_slots >= model.config().n_layer * model.config().experts().count,
+        vram_slots >= model.shape().n_layer() * model.shape().experts().count,
         "every expert has a slot"
     );
     if let Some((vram_slots, _)) = model.mtp_slots() {
-        assert!(vram_slots >= model.config().experts().count, "every expert of the MTP block");
+        assert!(vram_slots >= model.shape().experts().count, "every expert of the MTP block");
     }
     model.take_store_stats();
 }
@@ -614,12 +614,13 @@ fn session_answer_far(
     let devices = open_devices(placement);
     let gguf = Gguf::open(gguf_path(seed)).unwrap();
     let c = Config::from_gguf(&gguf).unwrap();
-    let w = Weights::load(&gguf, &c).unwrap();
+    let (shape, tensors) = common::described(&gguf);
     let mut model = options(placement, c.n_layer, 0, MAX_ROWS, MAX_ROWS);
     model.part.near_pages = near;
     model.part.far_copies = far_copies;
     let opts = SessionOptions { model, ram_tier: Some(64 << 20), ..SessionOptions::default() };
-    let mut session = Session::open(&gguf, &c, &w, devices, opts).expect("the session opens");
+    let mut session =
+        Session::open(&gguf, &shape, &tensors, devices, opts).expect("the session opens");
     let n_expert = c.experts().count as u32;
     session.fill(&mut |_| (0..n_expert).collect()).expect("the tiers fill");
     let chunks = prompt.chunks(MAX_ROWS as usize).count();
@@ -1229,14 +1230,14 @@ fn copies_of_far_blocks_change_no_token() {
 
 /// Fills the tiers as [`warm`] does; whether every expert has a slot in VRAM.
 fn fill_every_slot<B: MixtureGpu>(model: &Mixture<B>) -> bool {
-    let n_experts = model.config().experts().count as u32;
+    let n_experts = model.shape().experts().count as u32;
     model
         .fill(&mut |_| (0..n_experts).collect())
         .expect("the parts are open")
         .expect("the tiers fill");
     let (vram_slots, _, _) = model.expert_slots().expect("the parts are open");
     model.take_store_stats();
-    vram_slots >= model.config().n_layer * model.config().experts().count
+    vram_slots >= model.shape().n_layer() * model.shape().experts().count
 }
 
 /// [`k_and_v_beyond_vram_change_no_token`] on one Vulkan device (`ARES_TEST_VULKAN`): each

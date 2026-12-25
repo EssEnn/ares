@@ -54,8 +54,7 @@ use super::usage;
 use crate::blocks::far::FarPool;
 use crate::blocks::rows::{HostTable, TOKEN_EMBD};
 use crate::mixture::backend::prelude::*;
-use crate::qwen4exp::Config;
-use crate::qwen4exp::weights::Weights;
+use crate::pipeline::{Shape, Tensors};
 use ares_gpu::Cuda;
 use ares_gpu::GpuDevice;
 
@@ -287,9 +286,9 @@ impl<B: MixtureGpu> Deref for StoreRef<'_, B> {
 
 /// A model on its devices, stepped by hand.
 pub struct Session<'g, B: MixtureGpu = Cuda> {
-    c: Config,
+    c: Shape,
     /// The weights the session was opened from, which it does not outlive.
-    _weights: &'g Weights<'g>,
+    _weights: &'g Tensors<'g>,
     opts: SessionOptions,
     placement: Placement,
     devices: Vec<B::Device>,
@@ -332,19 +331,17 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
     /// Opens the model of `gguf` on `devices`: places the layers, uploads
     /// the dense weights, and builds the expert store with empty tiers
     /// ([`Session::fill`] fills them). A dense model is refused by name
-    /// ([`Config::mixture_only`]).
+    /// ([`Shape::check_mixture`]).
     pub fn open<D: GpuDevice<Gpu = B>>(
         gguf: &'g Gguf,
-        c: &Config,
-        w: &'g Weights<'g>,
+        c: &Shape,
+        w: &'g Tensors<'g>,
         devices: Vec<D>,
         opts: SessionOptions,
     ) -> Result<Self, Error> {
         let devices: Vec<B::Device> =
             devices.iter().map(|d| ares_gpu::device_of(d).clone()).collect();
-        if c.is_dense() {
-            return Err(Error::invalid(crate::qwen4exp::Error::Dense.to_string()));
-        }
+        c.check_mixture().map_err(|e| Error::invalid(e.to_string()))?;
         if devices.is_empty() {
             return Err(Error::invalid("a session needs a device"));
         }
@@ -419,14 +416,14 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
         let reserve = config.vram_reserve;
         let plan = StorePlan::new(config, &map, &reader, &layout.specs, None)?;
         if let Some((times, mixer)) = speeds
-            && let Some(routing) = opts.routing.as_ref().filter(|r| r.len() == c.n_layer)
+            && let Some(routing) = opts.routing.as_ref().filter(|r| r.len() == c.n_layer())
         {
             // With a recorded routing the experts are divided by it: each
             // device gets the share of the picks that its speed is of both,
             // and what a step can miss is owned where an upload is faster.
             let slots: Vec<Vec<usize>> = (0..layout.per_layer)
                 .map(|device| {
-                    (0..c.n_layer)
+                    (0..c.n_layer())
                         .map(|layer| {
                             plan.slots(layout.store_layer(device, layer)).0.saturating_sub(reserve)
                         })
@@ -496,7 +493,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
         if model.part.prune.is_some() {
             pinned.reserve(
                 "qwen4exp pruning mask",
-                PruneMask::<B>::bytes(c.n_layer, c.experts().count),
+                PruneMask::<B>::bytes(c.n_layer(), c.experts().count),
             )?;
         }
         let boards = parts.iter().map(Part::board).collect();
@@ -649,7 +646,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
     pub fn ram_slots(&self) -> usize {
         let per_layer = if self.placement.tensor.is_some() { self.parts.len() } else { 1 };
         let feed = self.flow.lock_feed();
-        (0..self.c.n_layer * per_layer).map(|at| feed.store.slots(at).1).sum()
+        (0..self.c.n_layer() * per_layer).map(|at| feed.store.slots(at).1).sum()
     }
 
     /// The cell the next row of the sequence in `slot` takes.
@@ -683,7 +680,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
     pub fn fill(&mut self, experts_of: &mut dyn FnMut(usize) -> Vec<u32>) -> Result<Fill, Error> {
         let placement = &self.placement;
         self.flow.lock_feed().fill(
-            self.c.n_layer,
+            self.c.n_layer(),
             self.c.experts().count,
             &|layer, expert| placement.owner(layer, expert),
             experts_of,
@@ -809,7 +806,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
         self.begin_time = prepared.elapsed();
         // The exchanges between a mixer and its worker are numbered through
         // the steps: eight per layer.
-        let per_step = 8 * (self.c.n_layer as u32 + 1);
+        let per_step = 8 * (self.c.n_layer() as u32 + 1);
         let step = Step {
             record: &record,
             segments: &segments,
@@ -1058,7 +1055,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
             self.parts[device].begin(&step_env!(self, step, device, fetched, None))?;
             self.begin_time += began.elapsed();
         }
-        for i in 0..self.c.n_layer {
+        for i in 0..self.c.n_layer() {
             if self.parts[mixer].ngram_layer() == Some(i) {
                 Self::fetch_rows(&self.flow, &mut fetched, waited_rows)?;
             }

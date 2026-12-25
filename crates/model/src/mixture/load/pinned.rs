@@ -22,10 +22,12 @@ use super::super::runtime::{
 };
 use super::super::usage::profile_key;
 use super::{LayerShare, Layout, Role};
+use crate::architectures::Architecture;
 use crate::blocks::arena::hash_source;
+use crate::mixture::describe;
 use crate::pipeline::weights::Arena;
+use crate::pipeline::{DraftBlock, Shape, StreamsBlockTensors, Tensors};
 use crate::qwen4exp::synthetic::Synthetic;
-use crate::qwen4exp::{Config, MtpWeights, Weights};
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -157,9 +159,9 @@ fn base_of(gguf: &Gguf) -> usize {
 fn lines_of(file: &File) -> Vec<String> {
     let mut lines = vec![format!("== {}", file.name)];
     let gguf = &file.model;
-    let c = Config::from_gguf(gguf).unwrap().mixture_only().unwrap();
-    let w = Weights::load(gguf, &c).unwrap();
-    let block = file.mtp().map(|mtp| (mtp, MtpWeights::load(mtp, &c).unwrap()));
+    let (architecture, c) = describe(gguf).unwrap();
+    let w = (architecture.tensors)(gguf).unwrap();
+    let block = file.mtp().map(|mtp| (mtp, block_of(architecture, mtp, gguf)));
     let drafters = drafter_bytes(file.mtp(), None).min(GIB);
     let opts = Options {
         max_slots: 2,
@@ -193,12 +195,12 @@ fn lines_of(file: &File) -> Vec<String> {
     placements(&mut lines, file, (&c, &w, block.as_ref()), &opts, "cuda", &memory.map(cuda), 46);
     placements(&mut lines, file, (&c, &w, block.as_ref()), &opts, "vulkan", &memory.map(vulkan), 0);
     if let Some((mtp, block)) = &block {
-        let one = crate::qwen4exp::reference::mtp_config(&c);
+        let one = c.draft_block(c.ff[0]);
         let mut layout = Layout { arena: Arena::sizing(None) };
         let whole = LayerShare::whole(&one, 0);
         let layer = layout.layer(&one, 0, &block.layer, Role::Whole, &whole).unwrap();
         let mixer = layout.mixer(&block.output_mixer);
-        let input = layout.mtp_in(block).unwrap();
+        let input = layout.mtp_in(&block.inbound).unwrap();
         let tables = format!("{layer:?} {mixer:?} {input:?}");
         let arena = describe_arena(&layout.arena, &tables, base_of(mtp));
         lines.push(format!("arena of the block: {arena}"));
@@ -206,7 +208,19 @@ fn lines_of(file: &File) -> Vec<String> {
     lines
 }
 
-type Described<'a, 'g> = (&'a Config, &'a Weights<'g>, Option<&'a (&'g Gguf, MtpWeights<'g>)>);
+fn block_of<'g>(
+    architecture: &Architecture,
+    file: &'g Gguf,
+    model: &Gguf,
+) -> StreamsBlockTensors<'g> {
+    match architecture.block_of(file, model).unwrap() {
+        DraftBlock::Streams(block) => *block,
+        DraftBlock::Layer(_) => panic!("a block of a layer of its own kind"),
+    }
+}
+
+type Described<'a, 'g> =
+    (&'a Shape, &'a Tensors<'g>, Option<&'a (&'g Gguf, StreamsBlockTensors<'g>)>);
 
 /// The lines of the placements of `file` on one and two devices of `memory`, whose planner is
 /// `planner`'s.
@@ -228,11 +242,11 @@ fn placements<C: PlanConfig>(
     let tensor = |choice: TensorChoice| {
         Placement::tensor(c, w, opts, memory, &choice, Route::Peer, &[]).unwrap()
     };
-    let half = c.n_layer / 2;
+    let half = c.n_layer() / 2;
     let placements = [
         ("one device", Placement::plan(c, w, opts, &memory[..1]).unwrap()),
         ("two by layers", Placement::plan(c, w, opts, memory).unwrap()),
-        ("two at the half", Placement::at(c, w, opts, memory, &[0, half, c.n_layer]).unwrap()),
+        ("two at the half", Placement::at(c, w, opts, memory, &[0, half, c.n_layer()]).unwrap()),
         ("two on every layer", tensor(choice(1, 0.625, false))),
         ("two, one of them experts alone", tensor(choice(0, 1.0, true))),
     ];
@@ -253,7 +267,7 @@ fn placements<C: PlanConfig>(
             continue;
         }
         let device = placement.devices.iter().position(|d| d.head).unwrap();
-        let experts = block.map(|(gguf, weights)| MtpExperts { gguf, weights, device });
+        let experts = block.map(|(_, block)| MtpExperts { block, device });
         let (layout, map) =
             feed::Layout::new(&file.model, c, w, &placement, experts.as_ref()).unwrap();
         let room: Vec<u64> = placement.devices.iter().map(|d| d.slots).collect();

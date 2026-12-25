@@ -5,7 +5,7 @@
 
 use ares_core::units::Bytes;
 use ares_model::mixture::{Placement, profile_key};
-use ares_model::qwen4exp::Config;
+use ares_model::pipeline::Shape;
 use ares_runtime::expert_store::ExpertProfile;
 use ares_runtime::worth::{self, Ask, ExpertPrices};
 
@@ -17,7 +17,7 @@ use crate::plan::LoadOptions;
 pub(super) fn usage_heat(
     options: &LoadOptions,
     gguf: &ares_gguf::Gguf,
-    config: &Config,
+    config: &Shape,
 ) -> Option<ExpertProfile> {
     let dir = profile_dir(options)?;
     ExpertProfile::read(&dir, &profile_key(gguf, config)).ok().flatten()
@@ -26,9 +26,9 @@ pub(super) fn usage_heat(
 /// The bytes of one routed expert of each layer in `gguf` (its tensors named `blk.N.*_exps*`
 /// over the experts), `average` for a layer whose tensors the file does not name so. The slots
 /// of a layer take its experts' size: the 35B's are of three sizes.
-pub(super) fn layer_experts(gguf: &ares_gguf::Gguf, config: &Config, average: u64) -> Vec<u64> {
+pub(super) fn layer_experts(gguf: &ares_gguf::Gguf, config: &Shape, average: u64) -> Vec<u64> {
     let count = config.experts().count.max(1) as u64;
-    let mut bytes = vec![0u64; config.n_layer];
+    let mut bytes = vec![0u64; config.n_layer()];
     for tensor in gguf.tensors() {
         let Some(rest) = tensor.name.strip_prefix("blk.") else { continue };
         let Some((layer, name)) = rest.split_once('.') else { continue };
@@ -49,7 +49,7 @@ pub(super) fn layer_experts(gguf: &ares_gguf::Gguf, config: &Config, average: u6
 /// slot of layer `l` takes `units[l]` bytes, and a layer keeps a row's picks (the store's
 /// floor where the CPU serves what VRAM cannot take, `StoreConfig::vram_floor`).
 pub(super) fn slot_asks(
-    config: &Config,
+    config: &Shape,
     placement: &Placement,
     device: usize,
     heat: Option<&ExpertProfile>,
@@ -58,7 +58,7 @@ pub(super) fn slot_asks(
 ) -> Vec<(usize, Ask)> {
     let experts = config.experts();
     let flat = vec![0.0f32; experts.count];
-    (0..config.n_layer)
+    (0..config.n_layer())
         .filter_map(|layer| {
             let heat = heat.map_or(flat.as_slice(), |p| p.layer(layer));
             let all = worth::picks_of(heat, experts.used as u32);
@@ -140,12 +140,12 @@ mod tests {
             std::env::temp_dir().join(format!("ares-server-value-{}.gguf", std::process::id()));
         std::fs::write(&path, Synthetic::small(5).bytes()).unwrap();
         let gguf = ares_gguf::Gguf::open(&path).unwrap();
-        let config = Config::from_gguf(&gguf).unwrap();
+        let (_, config) = ares_model::mixture::describe(&gguf).unwrap();
         let units = layer_experts(&gguf, &config, 7);
         let _ = std::fs::remove_file(&path);
         let e = config.experts();
         // Gate, up and down of one expert, all f32.
         let one = (3 * config.n_embd * e.ff * 4) as u64;
-        assert_eq!(units, vec![one; config.n_layer]);
+        assert_eq!(units, vec![one; config.n_layer()]);
     }
 }

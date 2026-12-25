@@ -119,9 +119,8 @@ use ares_cuda::{CacheFormat, Device, KeyFormat, Wait};
 use ares_gguf::Gguf;
 use ares_model::mixture::{
     DeviceMemory, InRam, ModelOptions, Options, PHASES, Placement, Profile, Rows, Session,
-    SessionOptions, Spread, TensorChoice, Wanted, read_time,
+    SessionOptions, Spread, TensorChoice, Wanted, describe, read_time,
 };
-use ares_model::qwen4exp::{Config, Weights};
 use ares_runtime::expert_store::{Serve, StoreStats, WAITED_FOR};
 use ares_tokenizer::{ChatOptions, EncodeOptions, Message, Tokenizer};
 
@@ -843,7 +842,7 @@ fn main() {
 fn run() -> Result<(), AnyError> {
     let args = parse()?;
     let gguf = Gguf::open(&args.model)?;
-    let c = Config::from_gguf(&gguf)?.mixture_only()?;
+    let (architecture, c) = describe(&gguf)?;
     if let Some((a, b)) = &args.compare {
         // The texts' tokens, by the files' stems: the rows of a file at depth D predict the
         // tokens from D + 1 on.
@@ -861,7 +860,7 @@ fn run() -> Result<(), AnyError> {
         print!("{}", divergence::compare(a, b, c.n_vocab, &targets)?);
         return Ok(());
     }
-    let w = Weights::load(&gguf, &c)?;
+    let w = (architecture.tensors)(&gguf)?;
     let profile = args.breakdown.then(|| Arc::new(Profile::new()));
     if let Some(profile) = &profile {
         // Only the decode steps that are measured for it are timed.
@@ -869,7 +868,7 @@ fn run() -> Result<(), AnyError> {
     }
     // The recorded routing: the tiers are filled from it, and two devices
     // that share the layers divide the experts by it.
-    let mut counts = vec![vec![0u32; c.experts().count]; c.n_layer];
+    let mut counts = vec![vec![0u32; c.experts().count]; c.n_layer()];
     for path in &args.profile {
         routing(path, &mut counts)?;
     }
@@ -1111,7 +1110,7 @@ fn run() -> Result<(), AnyError> {
     }
 
     if !args.profile.is_empty() {
-        let mut counts = vec![vec![0u32; c.experts().count]; c.n_layer];
+        let mut counts = vec![vec![0u32; c.experts().count]; c.n_layer()];
         for path in &args.profile {
             routing(path, &mut counts)?;
         }
@@ -1136,7 +1135,7 @@ fn run() -> Result<(), AnyError> {
 
     for name in &args.check {
         let tokens = tokens_of(&format!("{name}.tokens.txt"))?;
-        let mut counts = vec![vec![0u32; c.experts().count]; c.n_layer];
+        let mut counts = vec![vec![0u32; c.experts().count]; c.n_layer()];
         let given = routing(&format!("{name}.q4route"), &mut counts)?;
         let want: Vec<f32> = std::fs::read(format!("{name}.prompt-logits.f32"))?
             .as_chunks::<4>()

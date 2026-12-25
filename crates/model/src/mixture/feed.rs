@@ -26,6 +26,7 @@ use ares_weights::{Lookahead, LookaheadRule};
 
 use super::Error;
 use super::board::Board;
+use super::load::expert_shape;
 use super::misses::WideStats;
 use super::options::InRam;
 use super::part::ExpertAt;
@@ -33,45 +34,30 @@ use super::placement::Placement;
 use super::prune::{PruneMask, PruneStats};
 use super::usage::START_STALL;
 use crate::mixture::backend::prelude::*;
-use crate::qwen4exp::Config;
-use crate::qwen4exp::weights::{Moe, MtpWeights, Weights};
+use crate::pipeline::{ExpertTensors, Shape, StreamsBlockTensors, Tensors};
 use ares_gpu::Cuda;
 
-/// Where the experts' tensors are in the file, for a store with `per_layer`
-/// entries for each layer of the model. With `draft`, the experts of the
-/// model's MTP block are the store's layer 0, in a file of their own that
-/// the reader opens behind the model's parts ([`reader`]).
+/// Where the experts of the model of `w` are in its files, for a store with `per_layer` entries for
+/// each layer. With `mtp`, the experts of the model's MTP block are the store's layer 0, in a file
+/// of their own that the reader opens behind the model's parts ([`reader`]).
 pub(super) fn expert_map(
     gguf: &Gguf,
-    c: &Config,
+    w: &Tensors<'_>,
     per_layer: usize,
     mtp: Option<&MtpExperts<'_>>,
-) -> Result<ExpertMap, Error> {
-    let patterns = ["ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"];
-    let mut map = if per_layer > 1 {
-        let names: Vec<Vec<String>> = (0..c.n_layer * per_layer)
-            .map(|at| {
-                patterns.iter().map(|p| format!("blk.{}.{p}.weight", at / per_layer)).collect()
-            })
-            .collect();
-        ExpertMap::new(gguf, &names)?
-    } else {
-        ExpertMap::discover(gguf, &patterns)?
-    };
-    if let Some(mtp) = mtp {
-        let places = mtp
-            .weights
-            .expert_places(mtp.gguf)
-            .ok_or_else(|| Error::invalid("the mtp block's experts are not in its file"))?;
-        let spans = places.map(|p| ExpertSpan {
-            file: FileId(gguf.n_parts() as u16 + p.part),
-            base: p.base,
-            stride: p.stride,
-            len: p.len,
+) -> ExpertMap {
+    let spans = |experts: &ExpertTensors<'_>, parts_before: usize| {
+        let stacks = [&experts.gate, &experts.up, &experts.down].map(|stack| {
+            let place = stack.place();
+            let file = FileId(parts_before as u16 + place.part);
+            ExpertSpan { file, base: place.base, stride: place.stride, len: place.len }
         });
-        map.insert_first(c.experts().count, &spans);
-    }
-    Ok(map)
+        (experts.gate.n_expert(), stacks.to_vec())
+    };
+    let block = mtp.map(|mtp| spans(mtp.block.layer.ffn.experts(), gguf.n_parts()));
+    let layers = w.layers.iter().map(|layer| spans(layer.ffn.experts(), 0));
+    let layers = layers.flat_map(|layer| std::iter::repeat_n(layer, per_layer));
+    ExpertMap::of_spans(block.into_iter().chain(layers))
 }
 
 /// One tier of experts in RAM serves every device of a model, and the pieces of it that a device
@@ -131,8 +117,7 @@ pub(super) fn reader_block(reader: &Reader) -> u64 {
 /// The MTP block of a model as the store sees it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MtpExperts<'a> {
-    pub gguf: &'a Gguf,
-    pub weights: &'a MtpWeights<'a>,
+    pub block: &'a StreamsBlockTensors<'a>,
     /// The device that runs the block: the one with the output head.
     pub device: usize,
 }
@@ -164,26 +149,19 @@ impl Layout {
     /// in the file.
     pub(super) fn new(
         gguf: &Gguf,
-        c: &Config,
-        w: &Weights<'_>,
+        c: &Shape,
+        w: &Tensors<'_>,
         placement: &Placement,
         mtp: Option<&MtpExperts<'_>>,
     ) -> Result<(Self, ExpertMap), Error> {
         let per_layer = if placement.tensor.is_some() { placement.devices.len() } else { 1 };
-        let store_layers = c.n_layer * per_layer;
-        let map = expert_map(gguf, c, per_layer, mtp)?;
+        let store_layers = c.n_layer() * per_layer;
+        let map = expert_map(gguf, w, per_layer, mtp);
         let base = usize::from(mtp.is_some());
         let mut specs = Vec::with_capacity(base + store_layers);
         let mut shapes = Vec::with_capacity(base + store_layers);
         let mut expert_bytes = 0u64;
-        let shape_of = |moe: &Moe<'_>| ExpertShape {
-            n_embd: c.n_embd as u32,
-            n_ff: c.experts().ff as u32,
-            n_experts: c.experts().count as u32,
-            top_k: c.experts().used as u32,
-            gate_ty: moe.gate.ty(),
-            down_ty: moe.down.ty(),
-        };
+        let used = c.experts().used;
         let spec_of = |shape: &ExpertShape, device: usize, what: &str, drafter: bool| {
             let geometry = || Error::invalid(format!("{what}: the experts do not fit a slot"));
             Ok::<_, Error>(LayerSpec {
@@ -202,15 +180,15 @@ impl Layout {
             // The MTP block's experts are a layer of the tiers like the model's, by their
             // heat; a link leaves out what VRAM does not hold (a link that waited for an
             // expert would cost what a token costs).
-            let shape = shape_of(mtp.weights.layer.moe());
+            let shape = expert_shape(mtp.block.layer.ffn.experts(), used);
             let spec = spec_of(&shape, mtp.device, "the mtp block", true)?;
-            mtp_bytes = Some((mtp.device, spec.slot_bytes * c.experts().count as u64));
+            mtp_bytes = Some((mtp.device, spec.slot_bytes * u64::from(shape.n_experts)));
             specs.push(spec);
             shapes.push(shape);
         }
         for at in 0..store_layers {
             let layer = at / per_layer;
-            let shape = shape_of(w.layers[layer].moe());
+            let shape = expert_shape(w.layers[layer].ffn.experts(), used);
             let device = if per_layer > 1 {
                 at % per_layer
             } else {
@@ -219,7 +197,7 @@ impl Layout {
                     .ok_or_else(|| Error::invalid(format!("layer {layer} is on no device")))?
             };
             let spec = spec_of(&shape, device, &format!("layer {layer}"), false)?;
-            expert_bytes += spec.slot_bytes * c.experts().count as u64 / per_layer as u64;
+            expert_bytes += spec.slot_bytes * u64::from(shape.n_experts) / per_layer as u64;
             specs.push(spec);
             shapes.push(shape);
         }
@@ -1495,8 +1473,7 @@ mod tests {
     use super::super::part::Options;
     use super::super::placement::{DeviceMemory, DevicePlan, TensorChoice, TensorPlan};
     use super::*;
-    use crate::qwen4exp::Config;
-    use crate::qwen4exp::weights::Weights;
+    use crate::mixture::describe;
 
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
@@ -1633,8 +1610,8 @@ mod tests {
         let reader = Reader::open_gguf(&gguf, ares_io::Config::default()).unwrap();
         let block = read_block(&gguf, None).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        let c = Config::from_gguf(&gguf).unwrap();
-        let w = Weights::load(&gguf, &c).unwrap();
+        let (architecture, c) = describe(&gguf).unwrap();
+        let w = (architecture.tensors)(&gguf).unwrap();
         let opts = Options { max_slots: 2, cells: 4096, ..Options::default() };
         let choice = TensorChoice {
             mixer: 0,
@@ -1649,7 +1626,7 @@ mod tests {
         let vram = layout.slot_vram(&placement, &[GIB, GIB]);
         assert!(layout.vram_held(&placement, &vram) >= layout.expert_bytes, "VRAM holds all");
         let slot = layout.ram_slots(block)[layout.base];
-        let experts = (c.n_layer * c.experts().count) as u64;
+        let experts = (c.n_layer() * c.experts().count) as u64;
         let want = layout.ram_wanted(&placement, &vram, block);
         let staging = layout.ram_staging(block);
         assert!(want >= experts * slot + staging, "{want} for {experts} slots of {slot}");
@@ -1662,7 +1639,7 @@ mod tests {
         let plan = StorePlan::new(config, &map, &reader, &layout.specs, None).unwrap();
         // Under the tensor split each device's share of a layer has its own CPU share, which
         // reads its own slots: each has a slot for every expert.
-        for layer in 0..c.n_layer {
+        for layer in 0..c.n_layer() {
             for d in 0..layout.per_layer {
                 let ram = plan.slots(layout.store_layer(d, layer)).1;
                 assert!(ram >= c.experts().count, "layer {layer} device {d}: {ram} slots in RAM");
@@ -1689,8 +1666,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(block, reader_block(&reader));
 
-        let c = Config::from_gguf(&gguf).unwrap();
-        let w = Weights::load(&gguf, &c).unwrap();
+        let (architecture, c) = describe(&gguf).unwrap();
+        let w = (architecture.tensors)(&gguf).unwrap();
         let opts = Options { max_slots: 2, cells: 4096, ..Options::default() };
         let choice = TensorChoice {
             mixer: 0,

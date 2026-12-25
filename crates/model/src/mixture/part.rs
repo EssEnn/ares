@@ -109,8 +109,7 @@ use crate::blocks::rows::{self, HostTable};
 use crate::blocks::slots::Arena;
 use crate::blocks::step;
 use crate::mixture::backend::prelude::*;
-use crate::qwen4exp::Config;
-use crate::qwen4exp::weights::{Moe, Weights};
+use crate::pipeline::{ExpertTensors, Shape, Tensors};
 
 pub use crate::blocks::PAGE_ENTRY;
 
@@ -776,13 +775,13 @@ impl<B: MixtureGpu> Part<B> {
     /// Builds a part: uploads its dense weights and reserves and allocates
     /// its state, pools and scratch.
     pub fn open(
-        c: &Config,
-        weights: &Weights<'_>,
+        c: &Shape,
+        weights: &Tensors<'_>,
         opts: &Options,
         setup: PartSetup<'_, B>,
     ) -> Result<Self, ModelError> {
         let PartSetup { index, role, first, shares, head, peers, device, ledger } = setup;
-        if shares.is_empty() || first + shares.len() > c.n_layer {
+        if shares.is_empty() || first + shares.len() > c.n_layer() {
             return Err(invalid(format!(
                 "part {index} holds {} layers from layer {first} on",
                 shares.len()
@@ -806,7 +805,8 @@ impl<B: MixtureGpu> Part<B> {
         )?;
         let starts = first == 0 && role != Role::Worker;
         let layers = first..first + shape.shares.len();
-        let moes: Vec<&Moe<'_>> = layers.clone().map(|l| weights.layers[l].moe()).collect();
+        let moes: Vec<&ExpertTensors<'_>> =
+            layers.clone().map(|l| weights.layers[l].ffn.experts()).collect();
         let mut part = Self::assemble(
             c,
             opts,
@@ -887,7 +887,7 @@ impl<B: MixtureGpu> Part<B> {
     /// its layers in the file; `moes` are the layers' experts in the file, in the part's order.
     /// A probe that fails, as one that finds no memory, leaves the kernels that run
     /// unmeasured, and the report says so.
-    pub(super) fn measure_experts(&self, moes: &[&Moe<'_>]) {
+    pub(super) fn measure_experts(&self, moes: &[&ExpertTensors<'_>]) {
         for shape in self.expert_shapes() {
             let samples: Vec<ExpertSample<'_>> = self
                 .w
@@ -920,7 +920,7 @@ impl<B: MixtureGpu> Part<B> {
     /// attention layers: the partial states of the plans sized as the device's planner
     /// bounds them (on CUDA the frame's own configuration, so the same frame).
     fn frame(
-        c: &Config,
+        c: &Shape,
         opts: &Options,
         shape: &PartShape,
         device: &B::Device,
@@ -944,7 +944,7 @@ impl<B: MixtureGpu> Part<B> {
     /// embeddings.
     #[allow(clippy::too_many_arguments)]
     fn assemble(
-        c: &Config,
+        c: &Shape,
         opts: &Options,
         index: usize,
         role: Role,
@@ -1598,7 +1598,7 @@ impl<B: MixtureGpu> Part<B> {
     /// slots lend for it, 0 when `rows` is no more than the own scratch holds.
     pub(crate) fn lend_rows(
         &mut self,
-        c: &Config,
+        c: &Shape,
         shape: &PartShape,
         rows: u32,
         pieces: &[u64],

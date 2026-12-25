@@ -630,15 +630,6 @@ impl Config {
         self.feed_forward.iter().all(|part| matches!(part, FeedForward::Dense { .. }))
     }
 
-    /// This configuration, when its layers have experts: what the mixture pipeline opens. A
-    /// dense model is refused by name ([`Error::Dense`]).
-    pub fn mixture_only(self) -> Result<Self> {
-        match self.is_dense() {
-            false => Ok(self),
-            true => Err(Error::Dense),
-        }
-    }
-
     /// Whether layer `layer` is an attention layer (otherwise it is recurrent).
     pub fn is_attention(&self, layer: usize) -> bool {
         self.attention_layers[layer]

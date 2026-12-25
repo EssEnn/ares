@@ -68,9 +68,8 @@ use crate::blocks::rows::HostTable;
 use crate::blocks::slots::{Extent, PageArray, PageGroup};
 use crate::mixture::backend::prelude::*;
 use crate::mixture::load::Mat;
-use crate::qwen4exp::Config;
-use crate::qwen4exp::reference::mtp_config;
-use crate::qwen4exp::weights::MtpWeights;
+use crate::pipeline::shape::FeedForward;
+use crate::pipeline::{Shape, StreamsBlockTensors};
 use ares_gpu::Cuda;
 
 /// The launches in which the block follows a step of the parts' own rows (a piece of a
@@ -292,8 +291,8 @@ impl<B: MixtureGpu> MtpBlock<B> {
     /// [`MAX_BATCH`] rows. `table` is the embedding table on the host.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open(
-        c: &Config,
-        w: &MtpWeights<'_>,
+        c: &Shape,
+        w: &StreamsBlockTensors<'_>,
         opts: &Options,
         index: usize,
         output: (Mat, DevicePtr),
@@ -304,7 +303,7 @@ impl<B: MixtureGpu> MtpBlock<B> {
         device: &B::Device,
         ledger: &mut Ledger,
     ) -> Result<Self, ModelError> {
-        let block = mtp_config(c);
+        let block = c.draft_block(FeedForward::Experts(c.experts()));
         // The model's steps, which the block follows, have up to this many
         // rows; its links have up to `MAX_BATCH`, its steps that only write
         // keys up to `keys_rows`.

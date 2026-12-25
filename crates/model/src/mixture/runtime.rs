@@ -1,4 +1,4 @@
-//! `qwen4exp` as the runtime drives it: the [`Model`] that tells the runtime
+//! A mixture as the runtime drives it: the [`Model`] that tells the runtime
 //! what it is, and on each device's thread the part it opens (`parts.rs`)
 //! behind the [`DeviceModel`] that turns the runtime's step into the part's
 //! (`device.rs`). `plan.rs` answers what the server asks before it opens the
@@ -49,15 +49,16 @@ use super::part::{Frame, MTP_KV, Part, PartShape, Pieces};
 use super::placement::{PartPlan, Placement};
 use super::prune::PruneMask;
 use super::usage::{Log, ProfileReport, Usage, UsageStats};
+use crate::architectures::{self, Architecture};
 use crate::blocks::head::HeadView;
 use crate::blocks::rows::{HostTable, TOKEN_EMBD};
 use crate::blocks::slots::Declared;
 use crate::blocks::step;
 use crate::chat::ModelText;
+use crate::mixture::{describe, indexer_of};
 use crate::pipeline::model::{self, text_half};
-use crate::qwen4exp::reference::mtp_config;
-use crate::qwen4exp::weights::{MtpWeights, Weights};
-use crate::qwen4exp::{Config, Error as FileError};
+use crate::pipeline::shape::FeedForward;
+use crate::pipeline::{DraftBlock, Shape, StreamsBlockTensors, Tensors};
 use crate::vision::Projector;
 
 mod device;
@@ -98,7 +99,7 @@ pub struct ExpertCosts {
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     #[error(transparent)]
-    File(#[from] FileError),
+    File(#[from] architectures::Error),
     #[error(transparent)]
     Device(#[from] super::Error),
     #[error(transparent)]
@@ -121,10 +122,12 @@ impl OpenError {
     }
 }
 
-/// A `qwen4exp` model file, placed.
+/// The model file of a mixture, placed.
 pub struct Mixture<B: MixtureGpu = Cuda> {
     gguf: Arc<Gguf>,
-    config: Config,
+    /// Its row in the table of architectures: how its file is read.
+    architecture: &'static Architecture,
+    shape: Shape,
     opts: ModelOptions,
     placement: Placement,
     layout: Layout,
@@ -201,6 +204,22 @@ impl<B: MixtureGpu> std::fmt::Debug for Mixture<B> {
     }
 }
 
+/// The MTP block that `file` holds, for the model of `gguf`, a mixture of `architecture`: a layer of
+/// the model's own kind behind an input of its own, which is the one form of block the mixture
+/// pipeline runs.
+fn block_of<'g>(
+    architecture: &Architecture,
+    file: &'g Gguf,
+    gguf: &Gguf,
+) -> Result<Box<StreamsBlockTensors<'g>>, OpenError> {
+    match architecture.block_of(file, gguf)? {
+        DraftBlock::Streams(block) => Ok(block),
+        DraftBlock::Layer(_) => Err(OpenError::Choice(
+            "the mixture pipeline does not run an MTP block of a layer of its own kind".into(),
+        )),
+    }
+}
+
 /// What a part measured of its layers ([`Mixture::pass_stage_costs`]), in nanoseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StageReport {
@@ -235,16 +254,16 @@ impl<B: MixtureGpu> Mixture<B> {
         if opts.part.pool_pages == 0 {
             return choice("the pools of K/V and keys need a number of pages");
         }
-        let mut config = Config::from_gguf(&gguf)?.mixture_only()?;
-        let trained = u32::try_from(config.n_ctx).ok().filter(|&n| n > 0).ok_or_else(|| {
+        let (architecture, mut shape) = describe(&gguf)?;
+        let trained = u32::try_from(shape.n_ctx).ok().filter(|&n| n > 0).ok_or_else(|| {
             OpenError::Choice(format!(
                 "the model's context length {} cannot be served",
-                config.n_ctx
+                shape.n_ctx
             ))
         })?;
         // Past the trained context the positions are scaled by YaRN (#344).
         // Every attention layer of a mixture rotates its positions over the whole context.
-        let rope = &mut config.attention.rope;
+        let rope = &mut shape.attention.rope;
         let longest = crate::yarn::served_context(trained, rope.yarn, true, context);
         let context = context.clamp(1, longest);
         rope.yarn = crate::yarn::served(rope.yarn, true, context, trained);
@@ -260,31 +279,31 @@ impl<B: MixtureGpu> Mixture<B> {
         let pass_rows = plan::pass_rows_in_effect(opts.pass_rows, &opts.part, false);
         opts.pass_rows = pass_rows;
         opts.part.pass_rows = pass_rows;
-        let weights = Weights::load(&gguf, &config)?;
-        let (placement, page_bytes) = place_in::<B>(&gguf, &config, &weights, devices, &opts)?;
-        let (layout, _map) = Layout::new(&gguf, &config, &weights, &placement, None)?;
+        let weights = (architecture.tensors)(&gguf)?;
+        let (placement, page_bytes) = place_in::<B>(&gguf, &shape, &weights, devices, &opts)?;
+        let (layout, _map) = Layout::new(&gguf, &shape, &weights, &placement, None)?;
         let mut pinned = 0;
         let mut far_bytes = 0;
         let mut declared = Vec::with_capacity(devices.len());
         for (index, device) in devices.iter().enumerate() {
-            let PartPlan { role, first, shares, head, peers } = placement.part(&config, index);
+            let PartPlan { role, first, shares, head, peers } = placement.part(&shape, index);
             let layers = shares.len();
             // The part that holds the n-gram block drives the feed of its rows,
             // whose checkpoint keeps what the feed knows of a sequence.
             let feeds = role != super::Role::Worker
-                && config
-                    .ngram
+                && shape
+                    .lookup
                     .as_ref()
                     .is_some_and(|g| (first..first + layers).contains(&g.layer));
-            let shape = PartShape { role, first, shares, head, peers };
+            let part = PartShape { role, first, shares, head, peers };
             let (mp, plan) = (B::multiprocessors(device), B::frame_plan(device)?);
-            let frame = Frame::new_for(&config, &opts.part, &shape, mp, &[], plan)?;
+            let frame = Frame::new_for(&shape, &opts.part, &part, mp, &[], plan)?;
             far_bytes += frame.page_parts().0;
-            let mut part = frame.declared(&opts.part);
+            let mut declares = frame.declared(&opts.part);
             if feeds {
-                part.checkpoint += ngram::saved_bytes(config.ngram.as_ref());
+                declares.checkpoint += ngram::saved_bytes(shape.lookup.as_ref());
             }
-            declared.push(part);
+            declared.push(declares);
             let shares = if opts.serve == Serve::Stream {
                 0
             } else {
@@ -300,13 +319,13 @@ impl<B: MixtureGpu> Mixture<B> {
             }
         }
         if opts.part.prune.is_some() {
-            pinned += PruneMask::<B>::bytes(config.n_layer, config.experts().count);
+            pinned += PruneMask::<B>::bytes(shape.n_layer(), shape.experts().count);
         }
         // The n-gram table is read from the file row by row as tokens need them, never held
         // whole; the cache of its rows, the buffers of its reads and the rows of the widest
         // step's gathers are the engine's memory to run, counted in `--ram`.
         let widest = opts.pass_rows.max(opts.part.max_rows);
-        pinned += ngram::most_bytes(config.ngram.as_ref(), opts.row_cache, widest);
+        pinned += ngram::most_bytes(shape.lookup.as_ref(), opts.row_cache, widest);
         let lora_info = opts.part.lora.as_ref().map(|set| LoraModel {
             files: set
                 .adapters
@@ -324,16 +343,17 @@ impl<B: MixtureGpu> Mixture<B> {
         let lora_set = opts.part.lora.take();
         opts.part.lora = lora_set.as_ref().map(|set| Arc::new(set.rank_only()));
         let n = placement.n_devices();
-        let text = ModelText::new(name.into(), context, tokenizer, config.n_embd as u32);
+        let text = ModelText::new(name.into(), context, tokenizer, shape.n_embd as u32);
         let gguf = Arc::new(gguf);
         let rows = Arc::new(HostTable::mapped(gguf.clone(), TOKEN_EMBD)?);
-        let config_vocab = config.n_vocab as u32;
+        let n_vocab = shape.n_vocab as u32;
         let near = opts.part.near_pages();
         let far =
             (near < opts.part.pages()).then_some(FarPages { first: near, page_bytes: far_bytes });
         Ok(Self {
             gguf,
-            config,
+            architecture,
+            shape,
             opts,
             placement,
             layout,
@@ -360,7 +380,7 @@ impl<B: MixtureGpu> Mixture<B> {
             lone_rows: OnceLock::new(),
             pass_span: OnceLock::new(),
             drive_passes: OnceLock::new(),
-            view: HeadView::new(config_vocab, config_vocab, None).map_err(OpenError::Choice)?,
+            view: HeadView::new(n_vocab, n_vocab, None).map_err(OpenError::Choice)?,
             lora_set: Mutex::new(lora_set),
             lora_info,
             lora_bound: Mutex::new(HashSet::new()),
@@ -382,7 +402,7 @@ impl<B: MixtureGpu> Mixture<B> {
         // The n-gram embedding hashes its image token for an image cell; the
         // record carries the pad token the chat's markers write there.
         let pad = self.text.image_pad();
-        if let Some(ngram) = &self.config.ngram
+        if let Some(ngram) = &self.shape.lookup
             && pad != Some(ngram.image_token)
         {
             return Err(OpenError::Choice(format!(
@@ -408,7 +428,7 @@ impl<B: MixtureGpu> Mixture<B> {
     /// them, and the device of the head keeps the rows of the embedding table
     /// of only them. Before the runtime opens the parts.
     pub fn with_draft_vocabulary(mut self, tokens: &[u32]) -> Result<Self, OpenError> {
-        let n = self.config.n_vocab as u32;
+        let n = self.shape.n_vocab as u32;
         self.view = HeadView::new(n, n, Some(tokens)).map_err(OpenError::Choice)?;
         self.opts.part.head_order = self.view.order.clone();
         Ok(self)
@@ -440,7 +460,7 @@ impl<B: MixtureGpu> Mixture<B> {
     /// dropped. `log` gets what the owner should hear of (a profile that
     /// cannot be written). Before the runtime opens the parts.
     pub fn with_usage_profile(mut self, dir: &std::path::Path, log: Log) -> Self {
-        self.usage = Usage::open(dir, &self.gguf, &self.config, log);
+        self.usage = Usage::open(dir, &self.gguf, &self.shape, log);
         self
     }
 
@@ -501,7 +521,7 @@ impl<B: MixtureGpu> Mixture<B> {
     }
 
     /// Gives the model its MTP block from `draft`, a file of the block as
-    /// Strata packs it ([`MtpWeights`]): windows then take the block's
+    /// Strata packs it, or under the names of the model's own layers: windows then take the block's
     /// drafts, as many rows as `opts.part.window_rows` allows. The block runs
     /// on the device that holds the output head, in every placement, and its
     /// routed experts go through the expert store with the model's. Before the
@@ -521,8 +541,8 @@ impl<B: MixtureGpu> Mixture<B> {
                 "a step that verifies drafts runs the decode kernels, which take eight rows".into(),
             );
         }
-        let c = &self.config;
-        if let Err(e) = file.config.fits(c.n_embd, c.n_layer, c.n_vocab) {
+        let c = &self.shape;
+        if let Err(e) = file.config.fits(c.n_embd, c.n_layer(), c.n_vocab) {
             return choice(e.to_string());
         }
         // A DFlash drafter reads the residual of a step's rows, so a model placed for prompts
@@ -558,15 +578,15 @@ impl<B: MixtureGpu> Mixture<B> {
                 "a step that verifies drafts runs the decode kernels, which take eight rows",
             );
         }
-        let (c, n) = (&self.config, self.placement.n_devices());
-        let head = MtpWeights::load(&file, c)?;
-        let weights = Weights::load(&self.gguf, c)?;
+        let (c, n) = (&self.shape, self.placement.n_devices());
+        let head = block_of(self.architecture, &file, &self.gguf)?;
+        let weights = (self.architecture.tensors)(&self.gguf)?;
         let device = self.head_device();
-        let layer = MtpExperts { gguf: &file, weights: &head, device };
+        let layer = MtpExperts { block: &head, device };
         let (layout, _map) = Layout::new(&self.gguf, c, &weights, &self.placement, Some(&layer))?;
         // What the block keeps of a sequence (its slot and the carry) and of
         // a page (its K/V group and pooled keys), next to the head's part.
-        let block = mtp_config(c);
+        let block = c.draft_block(FeedForward::Experts(c.experts()));
         let block_opts = plan::mtp_block_options(&self.opts.part);
         let frame = Frame::new(&block, &block_opts, &PartShape::whole(&block, 0..1, true), 1)?;
         // The block's K and V of a far page lie in host memory beside the model's.
@@ -630,10 +650,15 @@ impl<B: MixtureGpu> Mixture<B> {
         self.away_report.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// The model's tensors by role.
+    fn tensors(&self) -> Result<Tensors<'_>, architectures::Error> {
+        (self.architecture.tensors)(&self.gguf)
+    }
+
     /// The device part that holds the final mixer and the output head.
     fn head_device(&self) -> usize {
         (0..self.placement.n_devices())
-            .find(|d| self.placement.part(&self.config, *d).head)
+            .find(|d| self.placement.part(&self.shape, *d).head)
             .unwrap_or(0)
     }
 
@@ -663,9 +688,9 @@ impl<B: MixtureGpu> Mixture<B> {
         self
     }
 
-    /// The model's configuration.
-    pub fn config(&self) -> &Config {
-        &self.config
+    /// The model's shape.
+    pub fn shape(&self) -> &Shape {
+        &self.shape
     }
 
     /// What the parts took, by device, once the runtime has opened them.
@@ -751,7 +776,7 @@ impl<B: MixtureGpu> Mixture<B> {
     /// parts are open.
     pub fn take_store_stats(&self) -> Option<StoreStats> {
         let flow = self.flow.get()?;
-        let n_experts = self.config.experts().count as u32;
+        let n_experts = self.shape.experts().count as u32;
         flow.fold_wide();
         let mut feed = flow.lock_feed();
         let (vram, ram) = self.layout.model_layers().fold((0, 0), |(vram, ram), at| {
@@ -770,7 +795,7 @@ impl<B: MixtureGpu> Mixture<B> {
         totals.ram_tier_bytes = ram_bytes;
         (totals.vram_experts, totals.ram_experts, totals.outside_experts) = held;
         totals.total_experts =
-            self.layout.model_layers().len() as u64 * self.config.experts().count as u64;
+            self.layout.model_layers().len() as u64 * self.shape.experts().count as u64;
         totals.picks += stats.picks;
         totals.hits += stats.hits;
         totals.from_ram += stats.miss_from_ram;
@@ -860,11 +885,11 @@ impl<B: MixtureGpu> Mixture<B> {
     ) -> Option<Result<Fill, ModelError>> {
         let flow = self.flow.get()?;
         let placement = &self.placement;
-        let c = &self.config;
+        let c = &self.shape;
         Some(
             flow.lock_feed()
                 .fill(
-                    c.n_layer,
+                    c.n_layer(),
                     c.experts().count,
                     &|layer, expert| placement.owner(layer, expert),
                     experts_of,
@@ -918,12 +943,12 @@ impl<B: MixtureGpu> Mixture<B> {
         );
         out.extend_from_slice(settings.as_bytes());
         // K and the indexer's keys are stored rotated: another scaling is another store.
-        if let Some(yarn) = &self.config.attention.rope.yarn {
+        if let Some(yarn) = &self.shape.attention.rope.yarn {
             out.extend_from_slice(format!(" yarn {yarn:?}").as_bytes());
         }
         for device in 0..self.placement.n_devices() {
             let PartPlan { role, first, shares, head, .. } =
-                self.placement.part(&self.config, device);
+                self.placement.part(&self.shape, device);
             out.push(0xff);
             out.extend_from_slice(format!("{role:?} {first} {head}").as_bytes());
             for share in shares {
@@ -940,7 +965,7 @@ impl<B: MixtureGpu> Model for Mixture<B> {
     text_half!();
 
     fn vocab(&self) -> u32 {
-        self.config.n_vocab as u32
+        self.shape.n_vocab as u32
     }
 
     fn split(&self) -> Split {
@@ -971,7 +996,7 @@ impl<B: MixtureGpu> Model for Mixture<B> {
             Split::Layer => LinkSpec {
                 sum_values: 0,
                 lane_slots: pass::PARCELS as u32,
-                lane_values: self.opts.part.max_rows * self.config.wide() as u32,
+                lane_values: self.opts.part.max_rows * self.shape.wide() as u32,
             },
             _ => LinkSpec::default(),
         }
@@ -1093,11 +1118,11 @@ impl<B: MixtureGpu> Model for Mixture<B> {
     }
 
     fn attention_span(&self) -> u32 {
-        self.config.indexer.dense_limit() as u32
+        indexer_of(&self.shape).dense_limit() as u32
     }
 
     fn attention_tree_rows(&self) -> Option<u32> {
-        Some(self.config.indexer.dense_limit() as u32)
+        Some(indexer_of(&self.shape).dense_limit() as u32)
     }
 
     fn draft_trees(&self) -> bool {

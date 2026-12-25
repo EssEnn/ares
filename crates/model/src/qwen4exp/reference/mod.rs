@@ -41,7 +41,6 @@ mod mtp;
 mod ops;
 
 pub use crate::reference::Inputs;
-pub(crate) use mtp::mtp_config;
 pub use mtp::{MtpState, MtpWindow};
 
 /// The operations of the reference that GPU kernels are held to one by one.

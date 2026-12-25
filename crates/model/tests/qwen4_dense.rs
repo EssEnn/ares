@@ -257,13 +257,11 @@ fn a_dense_file_loads_with_a_dense_feed_forward_part_in_every_layer_and_its_bloc
         for (layer, w) in weights.layers.iter().enumerate() {
             check_ffn(&w.ffn, &format!("{name}, layer {layer}"));
         }
-        let err = config.clone().mixture_only().unwrap_err();
-        assert!(matches!(err, Error::Dense), "{err}");
-        assert!(err.to_string().contains("dense"), "{err}");
+        let err = config.shape().check_mixture().unwrap_err().to_string();
+        assert!(err.contains("without experts"), "{err}");
         if name == "loads-block" {
             let head = MtpWeights::load(&gguf, &config).expect("the block after the layers");
             check_ffn(&head.layer.ffn, "the block after the layers");
-            assert!(head.expert_places(&gguf).is_none());
             for (form, file) in [
                 ("named", open("loads-named", &model.draft_bytes_named(None, false))),
                 ("packed", open("loads-packed", &model.draft_bytes(None))),
@@ -417,17 +415,19 @@ fn a_file_with_both_kinds_of_feed_forward_keys_or_with_neither_is_refused_by_nam
 #[test]
 fn the_mixtures_session_refuses_a_dense_model_by_name() {
     let gguf = open("session", &dense(6, false).bytes());
-    let config = Config::from_gguf(&gguf).expect("config");
-    let weights = Weights::load(&gguf, &config).expect("weights");
+    let architecture = ares_model::architectures::of(&gguf).expect("a pipeline runs it");
+    let shape = (architecture.shape)(&gguf).expect("shape");
+    let tensors = (architecture.tensors)(&gguf).expect("tensors");
     let opened = Session::open(
         &gguf,
-        &config,
-        &weights,
+        &shape,
+        &tensors,
         Vec::<ares_cuda::Device>::new(),
         SessionOptions::default(),
     );
     let err = opened.expect_err("a dense model on the mixture's session");
-    assert_eq!(err.to_string(), Error::Dense.to_string());
+    assert_eq!(err.to_string(), shape.check_mixture().unwrap_err().to_string());
+    assert!(err.to_string().contains("without experts"), "{err}");
 }
 
 /// A dense layer routes nothing and its rows have the same bits alone, in a window and after

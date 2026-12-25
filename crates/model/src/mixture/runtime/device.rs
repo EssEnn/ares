@@ -104,19 +104,19 @@ impl<B: MixtureGpu> MixtureDevice<B> {
         mtp: Option<MtpBlock<B>>,
         dflash_embedding: Option<Arc<HostTable>>,
     ) -> Self {
-        let (c, o) = (&model.config, &model.opts.part);
+        let (c, o) = (&model.shape, &model.opts.part);
         Self {
             tower,
             index,
             devices: model.placement.n_devices(),
             by_layers: model.placement.tensor.is_none(),
-            model_layers: c.n_layer,
+            model_layers: c.n_layer(),
             n_vocab: c.n_vocab as u32,
             wide: c.wide() as u32,
             // A pass numbers the exchanges of its pieces from the step's base: a block of
             // eight per layer and micro-batch, and one layer more for its end.
             per_step: 8
-                * (c.n_layer as u32 + 1)
+                * (c.n_layer() as u32 + 1)
                 * (flow.pass_rows.div_ceil(o.own_rows().max(1)) + 2),
             mtp,
             inputs: StepInputs::default(),

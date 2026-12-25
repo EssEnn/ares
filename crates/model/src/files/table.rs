@@ -175,11 +175,6 @@ impl<'g> ExpertStack<'g> {
         }
     }
 
-    /// The stored bytes of the whole tensor that holds the stack.
-    pub(crate) fn tensor_bytes(&self) -> &'g [u8] {
-        self.data
-    }
-
     /// The matrix of expert `expert`: a view of its bytes in the mapped file.
     ///
     /// # Panics

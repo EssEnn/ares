@@ -46,6 +46,7 @@ use ares_core::Ledger;
 use ares_gpu::{DevicePtr, MAX_BATCH};
 use ares_runtime::ModelError;
 
+use super::super::indexer_of;
 use super::core;
 use super::{
     ActivationForm, MTP_KV, Options, Part, PartShape, Role, StepEnv, WeightLayout, invalid, wide,
@@ -53,8 +54,7 @@ use super::{
 use crate::mixture::backend::prelude::*;
 use crate::mixture::load::{DeviceWeights, Mat, MixerW};
 use crate::mixture::prune::PartPrune;
-use crate::qwen4exp::Config;
-use crate::qwen4exp::weights::MtpWeights;
+use crate::pipeline::{Shape, StreamsBlockTensors};
 use ares_gpu::Cuda;
 
 /// The buffers of the ring a part that runs an MTP block sends the records and
@@ -92,22 +92,22 @@ impl<B: MixtureGpu> State<B> {
 
 impl<B: MixtureGpu> Part<B> {
     /// Builds the part of an MTP block: `c` is the block as a model of one
-    /// layer (`reference::mtp_config`), `w` its weights, and `output` the
+    /// layer ([`Shape::draft_block`]), `w` its weights, and `output` the
     /// model's output head on `device` with its description
     /// ([`Part::output`] of the part that holds it, which must outlive this
     /// one). `opts.max_rows` is the most rows of a step that only writes keys;
     /// a link has at most `opts.logit_rows`, which must be at most
     /// [`MAX_BATCH`]: links run the decode kernels.
     pub(crate) fn open_mtp(
-        c: &Config,
-        w: &MtpWeights<'_>,
+        c: &Shape,
+        w: &StreamsBlockTensors<'_>,
         opts: &Options,
         index: usize,
         output: (Mat, DevicePtr),
         device: &B::Device,
         ledger: &mut Ledger,
     ) -> Result<Self, ModelError> {
-        if c.n_layer != 1 || !c.is_attention(0) || c.ngram.is_some() {
+        if c.n_layer() != 1 || !c.is_attention(0) || c.lookup.is_some() {
             return Err(invalid("an MTP block is one attention layer without the n-gram block"));
         }
         if opts.logit_rows > MAX_BATCH || opts.max_rows < opts.logit_rows {
@@ -118,11 +118,11 @@ impl<B: MixtureGpu> Part<B> {
             )));
         }
         let window = opts.mtp_window.cells;
-        if window > 0 && window < c.indexer.dense_limit() as u32 {
+        if window > 0 && window < indexer_of(c).dense_limit() as u32 {
             return Err(invalid(format!(
                 "an MTP block's links over a window of {window} cells, fewer than the {} cells \
                  a row reads in whole",
-                c.indexer.dense_limit()
+                indexer_of(c).dense_limit()
             )));
         }
         // The block's K and V are in 4 bits, whatever the model's, and lie where
@@ -181,7 +181,7 @@ impl<B: MixtureGpu> Part<B> {
         part.prune = Some(PartPrune::drafter(device, ledger, c.experts().count)?);
         part.set_inbox_ring(device, INBOX_RING)?;
         part.measure_mixers();
-        part.measure_experts(&[w.layer.moe()]);
+        part.measure_experts(&[w.layer.ffn.experts()]);
         Ok(part)
     }
 

@@ -44,6 +44,12 @@ pub fn tensors(gguf: &Gguf) -> ares_model::pipeline::Tensors<'_> {
     (ares_model::architectures::of(gguf).unwrap().tensors)(gguf).unwrap()
 }
 
+/// The description of the mixture in `gguf`, as the mixture pipeline reads it: its shape and its
+/// tensors by role.
+pub fn described(gguf: &Gguf) -> (ares_model::pipeline::Shape, ares_model::pipeline::Tensors<'_>) {
+    (ares_model::mixture::describe(gguf).unwrap().1, tensors(gguf))
+}
+
 /// A freshly written synthetic served `qwen35` file with `q4_K` matrices, the
 /// byte-level vocabulary and unbiased weights (`Shape::served`), removed when
 /// the guard is dropped.

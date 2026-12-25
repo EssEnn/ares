@@ -287,7 +287,7 @@ fn the_tensors_by_role_are_the_files_tensors() {
         }
 
         // The block of a file of its own, or the model's.
-        let carries = MtpWeights::in_model_file(&gguf).then_some(&gguf);
+        let carries = architectures::carries_block(&gguf).then_some(&gguf);
         let Some(file) = block.or(carries) else { continue };
         let head = MtpWeights::load(file, &config).expect("the block");
         let block = architecture.block_of(file, &gguf).expect("the block by role");

@@ -37,7 +37,7 @@ use super::runtime::{Choice, PassKey, PassLoan, StageCost};
 use super::yielding::Yielding;
 use crate::blocks::far::{FarPools, FarTotals, Yield};
 use crate::mixture::backend::prelude::*;
-use crate::qwen4exp::Config;
+use crate::pipeline::Shape;
 use ares_gpu::Cuda;
 
 /// How many layers a device thread enqueues ahead of the last layer of its
@@ -1358,12 +1358,12 @@ pub(super) struct Routing {
 
 impl Routing {
     /// What part `index` of `placement` routes and computes.
-    pub(super) fn of(placement: &Placement, c: &Config, index: usize) -> Self {
+    pub(super) fn of(placement: &Placement, c: &Shape, index: usize) -> Self {
         let Some(tensor) = &placement.tensor else { return Self::default() };
         Self {
             mixer: Some(tensor.mixer).filter(|m| *m != index),
             owned: Some(
-                (0..c.n_layer)
+                (0..c.n_layer())
                     .map(|layer| {
                         (0..c.experts().count as u32)
                             .map(|expert| placement.owner(layer, expert) == index)

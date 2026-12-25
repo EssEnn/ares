@@ -33,7 +33,7 @@ use ares_runtime::expert_store::{ExpertNeighbours, ExpertStore, Slots};
 use super::feed::Layout;
 use super::placement::Placement;
 use crate::mixture::backend::prelude::*;
-use crate::qwen4exp::Config;
+use crate::pipeline::Shape;
 use ares_gpu::Cuda;
 
 /// The pruning a model is opened with: the dial, and for
@@ -293,7 +293,7 @@ impl PruneStats {
 
 /// With every device on every layer: the mixer's index and, per layer and
 /// expert, the device that owns the expert; `None` for whole layers per device.
-pub(super) fn owners(placement: &Placement, c: &Config) -> Option<(usize, Vec<u8>)> {
+pub(super) fn owners(placement: &Placement, c: &Shape) -> Option<(usize, Vec<u8>)> {
     let mixer = placement.tensor.as_ref()?.mixer;
     Some((mixer, placement.owners(c)))
 }

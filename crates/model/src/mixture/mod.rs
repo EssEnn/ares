@@ -111,7 +111,27 @@ pub enum Error {
     Invalid(String),
 }
 
+use ares_gguf::Gguf;
+
+use crate::architectures::{self, Architecture};
 use crate::blocks::invalid;
+use crate::pipeline::Shape;
+use crate::pipeline::shape::Indexer;
+
+/// What the mixture in `gguf` is: its row in the table of architectures, which reads its tensors
+/// ([`Architecture::tensors`]), and its shape. What the pipeline does not run of it is refused by
+/// name ([`Shape::check_mixture`]).
+pub fn describe(gguf: &Gguf) -> Result<(&'static Architecture, Shape), architectures::Error> {
+    let architecture = architectures::read(gguf)?;
+    let shape = (architecture.shape)(gguf)?;
+    shape.check_mixture().map_err(architectures::Error::of)?;
+    Ok((architecture, shape))
+}
+
+/// The indexer of every attention layer of a mixture ([`Shape::check_mixture`]).
+pub fn indexer_of(shape: &Shape) -> Indexer {
+    shape.attention_indexer().expect("a mixture's attention layers have an indexer")
+}
 
 impl Error {
     /// A request the device part cannot serve as it is.

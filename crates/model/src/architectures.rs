@@ -167,6 +167,25 @@ pub fn of_block(gguf: &Gguf) -> Option<(&'static Architecture, &'static Block)> 
     })
 }
 
+/// Whether the model file `gguf` carries its MTP block among its tensors.
+pub fn carries_block(gguf: &Gguf) -> bool {
+    let Some((_, block)) = of_block(gguf).filter(|(_, block)| !(block.is_file)(gguf)) else {
+        return false;
+    };
+    let form = (block.form)(gguf);
+    form.is_some_and(|form| gguf.tensors().iter().any(|tensor| (form.holds)(&tensor.name)))
+}
+
+/// The bytes of the MTP block that `gguf` holds, a file of the block or a model file that carries
+/// it, but its routed experts': what lies on the device for good, while the experts are in the
+/// tiers of the expert store. The experts are those llama.cpp's names say (`*_exps`).
+pub fn block_bytes_but_experts(gguf: &Gguf) -> u64 {
+    let form = of_block(gguf).and_then(|(_, block)| (block.form)(gguf));
+    let held = |name: &str| form.as_ref().is_none_or(|form| (form.holds)(name));
+    let tensors = gguf.tensors().iter().filter(|tensor| held(&tensor.name));
+    tensors.filter(|tensor| !tensor.name.contains("_exps")).map(|tensor| tensor.size).sum()
+}
+
 impl Architecture {
     /// What a file of its MTP block is, or that it has none: a clause for the refusal of a file
     /// that is no drafter of its model.

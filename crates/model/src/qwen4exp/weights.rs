@@ -22,7 +22,7 @@ use ares_core::GgmlType;
 use ares_gguf::{Gguf, GgufBuilder};
 
 use crate::architectures::BlockForm;
-pub use crate::files::{ExpertPlace, ExpertStack, Matrix};
+pub use crate::files::{ExpertStack, Matrix};
 use crate::files::{FileError, Table};
 use crate::pipeline::shape::{Experts, FeedForward, Lookup};
 use crate::pipeline::{
@@ -247,8 +247,7 @@ impl<'g> Layer<'g> {
     ///
     /// # Panics
     ///
-    /// Panics for a layer with a dense feed-forward part. The mixture pipeline, which reads
-    /// this, opens only models with experts ([`Config::mixture_only`]).
+    /// Panics for a layer with a dense feed-forward part.
     pub fn moe(&self) -> &Moe<'g> {
         match &self.ffn {
             FeedForwardWeights::Experts(moe) => moe,
@@ -345,10 +344,6 @@ pub struct MtpWeights<'g> {
     /// The block's own final mixer in front of the model's head, without
     /// inject (`hyper_connection_mixer`).
     pub output_mixer: StreamMixer<'g>,
-    /// The tensors that hold gate, up and down of the routed experts (gate and
-    /// up are one tensor in a file of Strata's packing); `None` in a dense
-    /// model's block.
-    expert_tensors: Option<[String; 3]>,
 }
 
 /// One of the MTP block's two input projections, `N` to `N`: columns of every
@@ -474,13 +469,6 @@ pub(crate) fn block_form(gguf: &Gguf) -> Option<BlockForm> {
 }
 
 impl MtpWeights<'_> {
-    /// Whether the model file `gguf` carries the MTP block among its tensors:
-    /// under `mtp.` as Strata packs it, or as the layer after the model's.
-    pub fn in_model_file(gguf: &Gguf) -> bool {
-        gguf.tensor("mtp.fc_embedding.weight").is_some()
-            || matches!(MtpForm::of(gguf), Some(MtpForm::Named { in_model: true, .. }))
-    }
-
     /// Whether `gguf` is a file of an MTP block of this architecture alone:
     /// one of [`MTP_ARCHITECTURE`], or one of the model's architecture that
     /// holds the block under the fork's names (`blk.<n>.nextn.*`, as the
@@ -498,14 +486,6 @@ impl MtpWeights<'_> {
     pub fn file_bytes(gguf: &Gguf) -> u64 {
         let form = MtpForm::of(gguf).unwrap_or(MtpForm::Packed { in_model: false });
         gguf.tensors().iter().filter(|t| form.holds(&t.name)).map(|t| t.size).sum()
-    }
-
-    /// The bytes of the block's tensors in `gguf` but its experts': what lies on the device
-    /// for good, while the experts are in the tiers of the expert store.
-    pub fn dense_file_bytes(gguf: &Gguf) -> u64 {
-        let form = MtpForm::of(gguf).unwrap_or(MtpForm::Packed { in_model: false });
-        let tensors = gguf.tensors().iter().filter(|t| form.holds(&t.name));
-        tensors.filter(|t| !t.name.contains("_exps")).map(|t| t.size).sum()
     }
 }
 
@@ -577,10 +557,8 @@ impl<'g> MtpWeights<'g> {
         // A dense model's block has transformers' names of the dense Qwen4's feed-forward part.
         let names =
             ["gate_proj", "up_proj", "down_proj"].map(|m| layer(&format!("mlp.{m}.weight")));
-        let (ffn, expert_tensors) = match block_feed_forward(gguf, c, &names[0])? {
-            FeedForward::Dense { ff } => {
-                (FeedForwardWeights::Dense(dense_ffn(t, &names, n, ff)?), None)
-            }
+        let ffn = match block_feed_forward(gguf, c, &names[0])? {
+            FeedForward::Dense { ff } => FeedForwardWeights::Dense(dense_ffn(t, &names, n, ff)?),
             FeedForward::Experts(e) => {
                 let fused = layer("mlp.experts.gate_up_proj");
                 let [gate, up] = t.fused_experts(&fused, n, e.ff, e.count)?;
@@ -607,8 +585,7 @@ impl<'g> MtpWeights<'g> {
                         n,
                     )?,
                 };
-                let tensors = [fused.clone(), fused, layer("mlp.experts.down_proj")];
-                (FeedForwardWeights::Experts(Box::new(moe)), Some(tensors))
+                FeedForwardWeights::Experts(Box::new(moe))
             }
         };
         let whole = |matrix: Matrix<'g>| Projection { columns: 0..matrix.cols(), matrix };
@@ -625,7 +602,6 @@ impl<'g> MtpWeights<'g> {
                 ngram: None,
             },
             output_mixer,
-            expert_tensors,
         };
         table.finish(OF, |name| !in_model || name.starts_with(MTP_PREFIX))?;
         Ok(weights)
@@ -683,8 +659,6 @@ impl<'g> MtpWeights<'g> {
                 up: t.matrix(&name("nextn.hc_head_up.weight"), c.mixer_rank, wide)?,
                 inject: None,
             },
-            expert_tensors: matches!(kind, FeedForward::Experts(_))
-                .then(|| ["gate", "up", "down"].map(|m| name(&format!("ffn_{m}_exps.weight")))),
         };
         if in_model {
             let block = MtpForm::Named { layer, in_model };
@@ -696,25 +670,6 @@ impl<'g> MtpWeights<'g> {
         }
         table.finish(OF, |_| true)?;
         Ok(weights)
-    }
-}
-
-impl MtpWeights<'_> {
-    /// Where gate, up and down of the routed experts are in `gguf`, the file
-    /// the table was built from: what a reader of the file needs to fetch an
-    /// expert. `None` when `gguf` is another file, or the block is a dense
-    /// model's.
-    pub fn expert_places(&self, gguf: &Gguf) -> Option<[ExpertPlace; 3]> {
-        let place = |name: &str, stack: &ExpertStack<'_>| {
-            let info = gguf.tensor(name)?;
-            (stack.tensor_bytes().len() as u64 == info.size).then_some(stack.place())
-        };
-        let ([gate, up, down], FeedForwardWeights::Experts(moe)) =
-            (self.expert_tensors.as_ref()?, &self.layer.ffn)
-        else {
-            return None;
-        };
-        Some([place(gate, &moe.gate)?, place(up, &moe.up)?, place(down, &moe.down)?])
     }
 }
 

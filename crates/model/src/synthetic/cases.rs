@@ -42,7 +42,7 @@ impl Case {
         matches!(self.held_to, HeldTo::Architecture(_))
     }
 
-    /// The description of the dense model whose file is open as `gguf`.
+    /// The description of the model whose file is open as `gguf`.
     pub fn describe<'g>(&self, gguf: &'g Gguf) -> (Shape, Tensors<'g>) {
         let architecture = architectures::of(gguf).unwrap();
         let mut shape = (architecture.shape)(gguf).unwrap();
