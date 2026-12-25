@@ -422,6 +422,7 @@ fn the_balance_leaves_a_layer_the_room_for_all_of_its_experts() {
         // Six slots in VRAM and the others' in RAM, with two more that the reserve keeps: just
         // the room.
         let mut rig = rig_in_ram(6, u64::from(EXPERTS) - 4, None, |config| {
+            config.vram_reserve = 0;
             config.rebalance_every = 1;
         });
         fill_first(&mut rig, 6);
@@ -430,6 +431,8 @@ fn the_balance_leaves_a_layer_the_room_for_all_of_its_experts() {
         for step in 0..60u32 {
             rig.store.begin_step().unwrap();
             last = std::array::from_fn(|layer| rig.store.run_ahead(layer));
+            // The reads for the layers' sake start before a route record drops them.
+            rig.settle();
             for layer in 0..LAYERS {
                 // The first layer picks the same two experts, the others all of theirs in turn.
                 let at = if layer == 0 { 0 } else { step * 2 % EXPERTS };
