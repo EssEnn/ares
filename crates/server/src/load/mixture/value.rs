@@ -9,6 +9,7 @@ use ares_model::pipeline::Shape;
 use ares_runtime::expert_store::ExpertProfile;
 use ares_runtime::worth::{self, Ask, ExpertPrices};
 
+use super::super::{LoadError, model_error};
 use super::profile_dir;
 use crate::plan::LoadOptions;
 
@@ -23,22 +24,12 @@ pub(super) fn usage_heat(
     ExpertProfile::read(&dir, &profile_key(gguf, config)).ok().flatten()
 }
 
-/// The bytes of one routed expert of each layer in `gguf` (its tensors named `blk.N.*_exps*`
-/// over the experts), `average` for a layer whose tensors the file does not name so. The slots
-/// of a layer take its experts' size: the 35B's are of three sizes.
-pub(super) fn layer_experts(gguf: &ares_gguf::Gguf, config: &Shape, average: u64) -> Vec<u64> {
-    let count = config.experts().count.max(1) as u64;
-    let mut bytes = vec![0u64; config.n_layer()];
-    for tensor in gguf.tensors() {
-        let Some(rest) = tensor.name.strip_prefix("blk.") else { continue };
-        let Some((layer, name)) = rest.split_once('.') else { continue };
-        if let (Ok(layer), true) = (layer.parse::<usize>(), name.contains("_exps"))
-            && let Some(b) = bytes.get_mut(layer)
-        {
-            *b += tensor.size;
-        }
-    }
-    bytes.into_iter().map(|b| if b > 0 { b / count } else { average }).collect()
+/// The bytes of one routed expert of each layer in the mixture of `gguf`. The slots of a layer
+/// take its experts' size: the 35B's are of three sizes.
+pub(super) fn layer_experts(gguf: &ares_gguf::Gguf) -> Result<Vec<u64>, LoadError> {
+    let architecture = ares_model::architectures::of(gguf).ok_or(LoadError::NoArchitecture)?;
+    let weights = (architecture.tensors)(gguf).map_err(model_error)?;
+    Ok(weights.layers.iter().map(|layer| layer.ffn.experts().expert_bytes()).collect())
 }
 
 /// What the expert slots of device `device` spare a step, layer by layer, as one [`Ask`] per
@@ -141,7 +132,7 @@ mod tests {
         std::fs::write(&path, Synthetic::small(5).bytes()).unwrap();
         let gguf = ares_gguf::Gguf::open(&path).unwrap();
         let (_, config) = ares_model::mixture::describe(&gguf).unwrap();
-        let units = layer_experts(&gguf, &config, 7);
+        let units = layer_experts(&gguf).unwrap();
         let _ = std::fs::remove_file(&path);
         let e = config.experts();
         // Gate, up and down of one expert, all f32.
