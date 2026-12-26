@@ -1074,6 +1074,54 @@ async fn a_load_asked_for_while_the_model_loads_outlives_the_request_that_began_
     assert_eq!(w.machine.log(), ["load b", "plan a", "unload b", "load a"]);
 }
 
+/// Loads `d` and unloads it again: the manager has then done whatever stood before it.
+async fn round(w: &World) {
+    drop(w.models.acquire("d").await.expect("d loads"));
+    w.models.ask_unload("d").expect("a preset");
+    while !w.is("d", "unloaded") {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Lets a little time pass, another amount every time: the manager is at another place then.
+fn pause(turn: u32) {
+    for _ in 0..turn % 64 * 8 {
+        std::hint::spin_loop();
+    }
+}
+
+// The next two look for a moment of the manager that no test can hold: they meet it in some
+// of their turns.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_load_asked_for_right_after_an_unload_is_never_lost() {
+    let w = world(THREE, &[10, 10]);
+    drop(w.models.acquire("a").await.expect("a loads"));
+    for turn in 0..4000 {
+        w.models.ask_unload("a").expect("a preset");
+        pause(turn);
+        w.models.ask_load("a").expect("a preset");
+        round(&w).await;
+        // d may have come before it in the line, so its load may still run.
+        assert!(!w.is("a", "unloaded"), "turn {turn}: the load was lost");
+        drop(w.models.acquire("a").await.expect("a loads"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_is_never_unloaded_under_a_request_that_comes_when_its_idle_time_ends() {
+    let w = world(&THREE.replace("[b]", "idle-unload = 5\n[b]"), &[10, 10]);
+    for turn in 0..4000 {
+        drop(w.models.acquire("a").await.expect("a loads"));
+        w.clock.advance(5);
+        pause(turn);
+        let lease = w.models.acquire("a").await.expect("a loads");
+        round(&w).await;
+        assert!(w.is("a", "loaded"), "turn {turn}: a is {:?}", w.status("a"));
+        drop(lease);
+    }
+}
+
 #[tokio::test]
 async fn models_marked_for_it_are_loaded_at_start_and_one_model_alone_is_never_unloaded() {
     let ini = "\

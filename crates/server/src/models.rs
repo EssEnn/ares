@@ -411,9 +411,50 @@ struct Shared {
 /// step, while nothing else wakes it.
 const STUCK_LOOK: Duration = Duration::from_secs(1);
 
+/// When a loaded model is to be unloaded.
+enum Unload {
+    /// Now, and why.
+    Now(String),
+    /// Once it has been idle until then.
+    At(Duration),
+    /// Not for anything that is known yet.
+    Not,
+}
+
+impl State {
+    /// When entry `index`, which is loaded, is to be unloaded.
+    fn unload(&self, index: usize, now: Duration) -> Unload {
+        let entry = &self.entries[index];
+        // At the end nothing waits for a request: the engine ends them.
+        if self.stopping {
+            Unload::Now("the server is stopping".to_owned())
+        } else if entry.leases > 0 {
+            Unload::Not
+        } else if let Some(why) = &entry.broken {
+            Unload::Now(format!("its engine failed: {why}"))
+        } else if entry.owed > 0 {
+            // The requests it was loaded for come first.
+            Unload::Not
+        } else if entry.unload_asked {
+            Unload::Now("asked to".to_owned())
+        } else if let Some(taker) = entry.gives_way_to {
+            Unload::Now(format!("to make room for {}", self.entries[taker].preset.id))
+        } else if let Some(idle) = entry.preset.idle_unload {
+            let due = entry.last_used + idle;
+            if now >= due {
+                Unload::Now(format!("idle for {} s", (now - entry.last_used).as_secs()))
+            } else {
+                Unload::At(due)
+            }
+        } else {
+            Unload::Not
+        }
+    }
+}
+
 enum Job {
     Load(usize),
-    Unload(usize, String),
+    Unload(usize),
     Restart(usize),
     Wait(Option<Duration>),
     Exit,
@@ -519,33 +560,10 @@ impl Shared {
             }
             let look = now + STUCK_LOOK;
             deadline = Some(deadline.map_or(look, |known| known.min(look)));
-            // At the end nothing waits for a request: the engine ends them.
-            let why = if stopping {
-                Some("the server is stopping".to_owned())
-            } else if entry.leases > 0 {
-                None
-            } else if let Some(why) = &entry.broken {
-                Some(format!("its engine failed: {why}"))
-            } else if entry.owed > 0 {
-                // The requests it was loaded for come first.
-                None
-            } else if entry.unload_asked {
-                Some("asked to".to_owned())
-            } else if let Some(taker) = entry.gives_way_to {
-                Some(format!("to make room for {}", state.entries[taker].preset.id))
-            } else if let Some(idle) = entry.preset.idle_unload {
-                let due = entry.last_used + idle;
-                if now >= due {
-                    Some(format!("idle for {} s", (now - entry.last_used).as_secs()))
-                } else {
-                    deadline = Some(deadline.map_or(due, |known| known.min(due)));
-                    None
-                }
-            } else {
-                None
-            };
-            if let Some(why) = why {
-                return Job::Unload(index, why);
+            match state.unload(index, now) {
+                Unload::Now(_) => return Job::Unload(index),
+                Unload::At(due) => deadline = Some(deadline.map_or(due, |known| known.min(due))),
+                Unload::Not => {}
             }
         }
         if stopping {
@@ -621,9 +639,12 @@ impl Shared {
         self.changed();
     }
 
-    async fn unload(&self, index: usize, why: String) {
+    /// Unloads entry `index`, if there is still a reason to: since the manager saw one, a
+    /// request may have taken the model, or a load may have been asked for.
+    async fn unload(&self, index: usize) {
         let unit = {
             let mut state = self.lock();
+            let Unload::Now(why) = state.unload(index, self.clock.now()) else { return };
             let entry = &mut state.entries[index];
             entry.phase = Phase::Unloading;
             self.say(entry, Some(why));
@@ -927,7 +948,7 @@ impl Shared {
                         self.load(index).await;
                     }
                 }
-                Job::Unload(index, why) => self.unload(index, why).await,
+                Job::Unload(index) => self.unload(index).await,
                 Job::Restart(index) => self.restart(index),
                 Job::Wait(None) => self.wake.notified().await,
                 Job::Wait(Some(until)) => {
