@@ -63,7 +63,7 @@ pub use load::{LayerShare, Role};
 pub use misses::WideStats;
 pub use mtp::{MtpDrafted, MtpReport, MtpTimes};
 pub use open::PartReport;
-pub use options::{HandOver, InRam, ModelOptions, Spread, WorkerLag};
+pub use options::{HandOver, InRam, ModelOptions, Spread, WorkerLag, insist_on_in_ram};
 pub use part::{
     ExpertAt, MtpWindow, Options, PAGE_ENTRY, PHASES, Part, PartSetup, Phase, Ports, Profile,
     StepEnv, pause_mtp_window,

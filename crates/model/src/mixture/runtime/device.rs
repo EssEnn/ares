@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use ares_gpu::{DevicePtr, MAX_BATCH, StepRecord};
 use ares_runtime::{
@@ -11,7 +12,7 @@ use ares_runtime::{
     TowerJob, TransferContext,
 };
 
-use super::super::flow::{Exit, Flow, Routing, Turn, wide_layer};
+use super::super::flow::{Exit, Flow, Routing, Served, Turn, profile_line, wide_layer};
 use super::super::invalid;
 use super::super::misses::SpanPicks;
 use super::super::mtp::MtpBlock;
@@ -86,6 +87,12 @@ pub(super) struct MixtureDevice<B: MixtureGpu = Cuda> {
     /// The sequences a check of this part found wrong in the step being run
     /// ([`DeviceModel::sequence_faults`]).
     pub(super) faults: Vec<SequenceFault>,
+    /// For the step profile ([`DeviceModel::profile_note`]): when the step being run was
+    /// enqueued, the steps that only drafted since the last line and their time, and how the
+    /// misses had been served at that line (`None` before the first step).
+    began: Instant,
+    drafting: (u32, Duration),
+    noted: Option<Served>,
 }
 
 impl<B: MixtureGpu> MixtureDevice<B> {
@@ -140,6 +147,9 @@ impl<B: MixtureGpu> MixtureDevice<B> {
             shape: Vec::new(),
             resume,
             faults: Vec::new(),
+            began: Instant::now(),
+            drafting: (0, Duration::ZERO),
+            noted: None,
         }
     }
 
@@ -246,6 +256,9 @@ impl<B: MixtureGpu> MixtureDevice<B> {
             pass.as_ref(),
         )? {
             SequenceFault::add_to(&mut self.faults, fault);
+        }
+        if !self.only_drafts {
+            self.flow.look_ahead(&mut self.part, self.index, rows, stream)?;
         }
         // What this part keeps of a pass that has ended, or that another pass of the same
         // rows has taken the loan of, goes; a paused pass goes on.
@@ -621,6 +634,13 @@ impl<B: MixtureGpu> DeviceModel<B> for MixtureDevice<B> {
     }
 
     fn enqueue(&mut self, step: &StepContext<'_, B>) -> Result<Option<Logits>, ModelError> {
+        self.began = Instant::now();
+        if self.index == 0 && self.noted.is_none() {
+            // The first line of the step profile counts from its first step on, not what the
+            // load did.
+            self.flow.host.take();
+            self.noted = Some(self.flow.served());
+        }
         let result = self.enqueue_step(step);
         if result.is_err() {
             self.flow.fail();
@@ -633,7 +653,23 @@ impl<B: MixtureGpu> DeviceModel<B> for MixtureDevice<B> {
         if result.is_err() {
             self.flow.fail();
         }
+        if self.only_drafts && !self.copies_only {
+            self.drafting.0 += 1;
+            self.drafting.1 += self.began.elapsed();
+        }
         result
+    }
+
+    /// The host's time and the misses are those of all parts together, so the first part says
+    /// them.
+    fn profile_note(&mut self, steps: u32) -> Option<String> {
+        let drafting = std::mem::take(&mut self.drafting);
+        if self.index > 0 {
+            return None;
+        }
+        let served = self.flow.served();
+        let then = self.noted.replace(served).unwrap_or(served);
+        Some(profile_line(steps, self.model_layers, self.flow.host.take(), drafting, then, served))
     }
 
     fn picked(&mut self, picks: &[Pick]) {

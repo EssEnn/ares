@@ -1197,6 +1197,26 @@ impl<B: MixtureGpu> Feed<B> {
         Ok(true)
     }
 
+    /// Which of the `layers` layers of part `index` need nothing of the host in the step just
+    /// begun and are enqueued ahead of it ([`ExpertStore::run_ahead`]); where any is, work enqueued on `stream` from now
+    /// on waits for what the store has enqueued so far, which such a layer rests on.
+    pub(super) fn layers_ahead(
+        &mut self,
+        index: usize,
+        layers: usize,
+        stream: &B::Stream,
+    ) -> Result<Vec<bool>, Error> {
+        let first = self.firsts[index];
+        let at: Vec<usize> =
+            (0..layers).map(|i| self.layout.store_layer(index, first + i)).collect();
+        let ahead: Vec<bool> = at.iter().map(|layer| self.store.run_ahead(*layer)).collect();
+        if let Some(i) = ahead.iter().position(|ahead| *ahead) {
+            let (device, _) = self.store.place(at[i]);
+            self.store.device_mut(device).hand_over(stream)?;
+        }
+        Ok(ahead)
+    }
+
     /// Layers of part `index` up to `followed` have been handled by [`Misses`], which found
     /// `stats`.
     pub(super) fn layer_done(
@@ -1315,6 +1335,7 @@ pub(super) fn price_in_ram<B: MixtureGpu>(
     serve: Serve,
     ram: Option<&ares_runtime::PinnedRam>,
 ) -> Result<Vec<Option<Result<InRamPrice, String>>>, Error> {
+    let in_ram = in_ram.insisted(B::READS_IN_RAM);
     let mut prices = Vec::new();
     for (d, device) in devices.iter().enumerate() {
         let shape = first_shape(layout, d);
@@ -1345,6 +1366,14 @@ pub(super) fn price_in_ram<B: MixtureGpu>(
     Ok(prices)
 }
 
+/// Whether an expert read where it lies in RAM costs a layer no more than serving it over the
+/// link or on the CPU (`cpu` seconds) would ([`decide_in_ram`]). The CPU's job comes after the
+/// same reaction of the host as an upload.
+fn in_place_pays(price: &InRamPrice, cpu: f64) -> bool {
+    let react = (price.served - price.upload).max(0.0);
+    price.in_place <= price.served.min(react + cpu)
+}
+
 /// Decides for every device of `store` (`devices[d]` its device) whether its decode kernels read
 /// the misses the RAM tier holds where they lie, over the link (#219, `expert_store/far.rs`),
 /// and has the store do so where they do. With [`InRam::Measured`] (the engine's way) a device
@@ -1352,7 +1381,8 @@ pub(super) fn price_in_ram<B: MixtureGpu>(
 /// the link would (its upload once the host has seen the step get there, `prices[d]` of
 /// [`price_in_ram`]), nor the CPU's job of it (the store's cost model) after the same reaction
 /// of the host. Only where the store serves its misses by the measured costs
-/// ([`Serve::Measured`]). Returns a line for the log per device that measured.
+/// ([`Serve::Measured`]). Returns a line for the log per device that measured, or that a test
+/// switch decided for ([`InRam::insisted`]).
 pub(super) fn decide_in_ram<B: MixtureGpu>(
     store: &mut ExpertStore<Slots<B>>,
     devices: &[B::Device],
@@ -1360,6 +1390,8 @@ pub(super) fn decide_in_ram<B: MixtureGpu>(
     in_ram: InRam,
     prices: &[Option<Result<InRamPrice, String>>],
 ) -> Result<Vec<String>, Error> {
+    let asked = in_ram;
+    let in_ram = asked.insisted(B::READS_IN_RAM);
     let mut lines = Vec::new();
     for (d, device) in devices.iter().enumerate() {
         let Some(shape) = first_shape(layout, d) else { continue };
@@ -1390,9 +1422,7 @@ pub(super) fn decide_in_ram<B: MixtureGpu>(
                         .cost_model()
                         .and_then(|m| m.job_time((shape.gate_ty, shape.down_ty), 1))
                         .unwrap_or(f64::INFINITY);
-                    // The CPU's job comes after the same reaction of the host as an upload.
-                    let react = (price.served - price.upload).max(0.0);
-                    let on = price.in_place <= price.served.min(react + cpu);
+                    let on = in_place_pays(&price, cpu);
                     lines.push(format!(
                         "experts in RAM on {}{}: one read where it lies costs a layer of one \
                          row {:.0} us, served over the link {:.0} us (its upload {:.0} us), on \
@@ -1410,8 +1440,19 @@ pub(super) fn decide_in_ram<B: MixtureGpu>(
                 }
             },
         };
+        if in_ram != asked {
+            lines.push(format!(
+                "experts in RAM on {}{}: not measured, a test switch says: {}",
+                device.backend_name(),
+                device.ordinal(),
+                if on { "read where they lie" } else { "uploaded or computed" }
+            ));
+        }
         if on {
             store.read_in_ram(d, true)?;
+            if device.expert_handoff() != ares_gpu::ExpertHandoff::Device {
+                store.watch_complete_layers(ares_gpu::split_steps_run_ahead());
+            }
         }
     }
     Ok(lines)
@@ -1724,6 +1765,31 @@ mod tests {
                 "{ram} bytes, {drives} drives, {staging} slots: {refused:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod in_ram_tests {
+    use super::*;
+
+    /// An expert in place against one served, of the measured prices in microseconds.
+    fn pays(in_place: f64, upload: f64, served: f64, cpu: f64) -> bool {
+        let price = InRamPrice {
+            in_place: in_place * 1e-6,
+            upload: upload * 1e-6,
+            served: served * 1e-6,
+            expert_bytes: 2 << 20,
+        };
+        in_place_pays(&price, cpu * 1e-6)
+    }
+
+    #[test]
+    fn an_expert_is_read_in_place_where_serving_it_costs_more() {
+        assert!(pays(50.0, 79.0, 95.0, 77.0));
+        assert!(!pays(108.0, 81.0, 100.0, 150.0), "the upload costs less");
+        assert!(!pays(108.0, 81.0, 120.0, 60.0), "the CPU costs less");
+        // Kernels that wait overlap the upload with the experts that are there.
+        assert!(!pays(50.0, 79.0, 45.0, 77.0));
     }
 }
 

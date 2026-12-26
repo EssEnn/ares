@@ -101,9 +101,15 @@ fn placements<D: TestDevice>() -> Vec<Placement> {
         return vec![Placement::One];
     }
     let mut all = vec![Placement::One, Placement::Layers];
-    // What two devices share a layer by is built on CUDA, as the tensor split of a dense model.
-    all.extend(D::TENSOR_SPLIT.then_some(Placement::Shared));
+    // What two devices share a layer by is built on CUDA, as the tensor split of a dense model. Its
+    // kernels wait in a step for the host, which a step split at the experts must not.
+    all.extend((D::TENSOR_SPLIT && !split_at_experts()).then_some(Placement::Shared));
     all
+}
+
+/// Whether the steps on CUDA are split at the experts (`common::gpu::enabled`).
+fn split_at_experts() -> bool {
+    std::env::var_os("ARES_TEST_SPLIT_EXPERTS").is_some()
 }
 
 /// Where the experts lie in a run.
@@ -277,18 +283,20 @@ fn where_an_expert_lies_changes_no_bit() {
 
 fn experts_change_nothing<D: TestDevice<Gpu: MixtureGpu>>(model: &Model, placement: Placement) {
     let tokens = model.tokens(56, 29);
-    let run = |experts| with_session::<D, _>(model, placement, experts, |s| read(s, &tokens));
-    let (want, _) = run(Experts::Vram);
+    let run = |experts| {
+        with_session::<D, _>(model, placement, experts, |s| (read(s, &tokens), s.layers_ahead()))
+    };
+    let ((want, _), _) = run(Experts::Vram);
     for experts in [Experts::Uploaded, Experts::InRam, Experts::Drive, Experts::InSmallRam] {
         // Vulkan's kernels read no expert beyond the slots (#214).
         if matches!(experts, Experts::InRam | Experts::InSmallRam) && !D::TENSOR_SPLIT {
             continue;
         }
-        let (got, stats) = run(experts);
+        let ((got, ahead), stats) = run(experts);
         let what = format!("{}, {} {placement:?}, {experts:?}", model.label, D::Gpu::NAME);
         eprintln!(
             "RES {what}: {} of {} picks had no slot, {} uploads, {} read in RAM, \
-             {} of them given way in a step",
+             {} of them given way in a step, {ahead} layers ahead of the host",
             stats.picks - stats.hits,
             stats.picks,
             stats.uploads,
@@ -297,7 +305,12 @@ fn experts_change_nothing<D: TestDevice<Gpu: MixtureGpu>>(model: &Model, placeme
         );
         assert!(stats.picks - stats.hits > 50, "{what}: the run was to miss experts: {stats:?}");
         match experts {
-            Experts::InRam => assert!(stats.far_reads > 50 && stats.uploads == 0, "{stats:?}"),
+            Experts::InRam => {
+                assert!(stats.far_reads > 50 && stats.uploads == 0, "{stats:?}");
+                // A device whose steps are split, asked to run ahead (`common::enabled`).
+                let asked = split_at_experts() && ares_gpu::split_steps_run_ahead();
+                assert_eq!(asked, ahead > 0, "{what}");
+            }
             Experts::InSmallRam => {
                 assert!(stats.far_reads > 0 && stats.far_withdrawn_in_step > 0, "{stats:?}");
             }
@@ -362,12 +375,19 @@ fn windows_equal_rows<D: TestDevice<Gpu: MixtureGpu>>(model: &Model, placement: 
 /// Layers of decode steps that run as CUDA graphs compute what their launches compute, to the bit,
 /// while the kernels of a recorded piece wait on the device for experts the host brings. On one
 /// device and by layers the pieces run as graphs, and only the first steps of each shape make
-/// instances.
+/// instances. Where the steps are split at the experts (`common::gpu::enabled`) no graph may hold a
+/// layer that misses one, so the experts are read where they lie in RAM and the steps run ahead of
+/// the host.
 #[test]
 fn a_layer_in_a_graph_gives_the_bits_of_its_launches() {
     if !enabled() {
         return;
     }
+    if split_at_experts() && !ares_gpu::split_steps_run_ahead() {
+        eprintln!("skipped: steps that miss experts are split at them, and no graph holds them");
+        return;
+    }
+    let experts = if split_at_experts() { Experts::InRam } else { Experts::Uploaded };
     for model in &models() {
         for placement in placements::<ares_cuda::Device>() {
             let tokens = model.tokens(64, 37);
@@ -381,18 +401,22 @@ fn a_layer_in_a_graph_gives_the_bits_of_its_launches() {
                     let (pieces, made): (u64, u64) = (sum(|c| c.pieces), sum(|c| c.instantiated));
                     (logits, pieces, made)
                 };
-                with_session::<ares_cuda::Device, _>(model, placement, Experts::Uploaded, run)
+                with_session::<ares_cuda::Device, _>(model, placement, experts, run)
             };
             let (((launched, none, _), _), ((graphed, pieces, made), stats)) =
                 (run(false), run(true));
             let what = format!("{}, {placement:?}", model.label);
             eprintln!(
                 "RES graphs, {what}: {pieces} pieces, {made} instances made, {} of {} picks \
-                 uploaded",
-                stats.uploads, stats.picks
+                 had no slot, {} uploads, {} read in RAM",
+                stats.picks - stats.hits,
+                stats.picks,
+                stats.uploads,
+                stats.far_reads
             );
             assert_eq!(none, 0);
-            assert!(stats.uploads > 20, "{what}: the run was to miss experts: {stats:?}");
+            let missed = stats.uploads + stats.far_reads;
+            assert!(missed > 20, "{what}: the run was to miss experts: {stats:?}");
             if placement != Placement::Shared {
                 assert!(pieces > 0 && made * 4 < pieces, "{what}: {pieces} pieces, {made} made");
             }

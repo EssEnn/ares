@@ -94,7 +94,12 @@ enum Placement {
 fn placements() -> Vec<Placement> {
     let mut all = vec![Placement::One];
     if device_count().expect("the CUDA driver") >= 2 {
-        all.extend([Placement::Layers, Placement::Shared]);
+        all.push(Placement::Layers);
+        // The kernels of two devices on every layer wait in a step for the host, which a step
+        // split at the experts must not (`ARES_TEST_SPLIT_EXPERTS`, `common::gpu::enabled`).
+        if std::env::var_os("ARES_TEST_SPLIT_EXPERTS").is_none() {
+            all.push(Placement::Shared);
+        }
     }
     all
 }

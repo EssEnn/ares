@@ -564,6 +564,17 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
         })
     }
 
+    /// Layers of steps split at the experts that were enqueued without waiting for the host
+    /// (`ares_gpu::run_split_steps_ahead`), so far.
+    pub fn layers_ahead(&self) -> u64 {
+        self.flow.layers_ahead.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Layers of steps that ran in a recorded CUDA graph so far.
+    pub fn layers_recorded(&self) -> u64 {
+        self.flow.layers_recorded.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// What each device measured at load and decided about reading the misses where they lie
     /// in RAM (#219), a line per device that measured.
     pub fn in_ram(&self) -> &[String] {
@@ -806,6 +817,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
                 stream,
                 None,
             )?;
+            self.flow.look_ahead(&mut self.parts[index], index, dims.n_rows, stream)?;
         }
         self.begin_time = prepared.elapsed();
         // The exchanges between a mixer and its worker are numbered through
@@ -874,7 +886,7 @@ impl<'g, B: MixtureGpu> Session<'g, B> {
             part.flush_profile()?;
         }
         let ended = Instant::now();
-        let [launch, store, lead, end_store] = self.flow.host.take();
+        let [launch, store, lead, end_store, _] = self.flow.host.take();
         self.last = StepTime {
             wall: ended - started,
             prepare: prepared - started,

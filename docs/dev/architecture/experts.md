@@ -75,8 +75,8 @@ slowly and by heat. Misses are served by the CPU or over the link, whichever end
   Flash-Next's 48, the same in page-locked RAM).
   - The decode kernels read an expert from its VRAM slot, else where its record is published,
     else wait on the device for either (`kernels/expert_layout.cuh`). Both hold the same bytes,
-    so the logits equal a run with every expert in a slot, bit for bit (`qwen4exp_device`,
-    `experts_read_where_they_lie_in_ram_change_nothing`).
+    so the logits equal a run with every expert in a slot, bit for bit (`mixture_pipeline`,
+    `where_an_expert_lies_changes_no_bit`).
   - Such a miss needs no upload and no CPU job; if its record was published before the step,
     the kernels wait for nothing the host does. The host is still in the step: every route
     record goes to it, and the flow's lead (`LEAD_LAYERS`) still bounds it, so this alone does
@@ -101,9 +101,28 @@ slowly and by heat. Misses are served by the CPU or over the link, whichever end
     `ExpertKernels::price_in_ram`): what one expert read in place adds to a one-row layer,
     against the same expert uploaded after the host sees an event the step records, and against
     the CPU's job of it. The load logs the numbers (`experts in RAM on CUDA0: ...`). On the
-    RTX 4070 (35B): 108 us in place against an upload of 81 us alone. Only a device that reads
-    so gets the tables in its kernels. Strata serves misses the same way (q4_lite: a pointer per
+    RTX 4070 (35B): 108 us in place against an upload of 81 us alone. The kernels are launched
+    before that upload and wait for it; on a device whose steps are split at the experts they are
+    launched behind it, as in its steps.
+    Only a device that reads so gets the tables in its kernels. Strata serves misses the same way (q4_lite: a pointer per
     expert into VRAM or page-locked host memory).
+  - *What the price leaves out*: it compares an expert that RAM holds. On a device that reads so,
+    the decode steps leave the CPU's path altogether: an expert that only the file holds is read
+    and then used in RAM, never computed by the CPU, and the draft rows of a window wait for such a
+    read also where it costs more than they are worth (`windows.rs` leaves none out). Where most
+    experts lie on the drive that may cost more than reading in place gains. It has not been
+    measured on a small machine; `ARES_TEST_READ_IN_RAM=never` compares.
+  - *Complete layers* (`ExpertStore::is_complete`, only with `ARES_TEST_HIP_AHEAD=1`). Where a
+    step is split at the experts, a layer of which every expert is in a slot or published when the
+    step begins needs no split: it is enqueued without a wait for the host, once the step's stream
+    waits for what the store enqueued before the step (`Flow::look_ahead`,
+    `ExpertStore::run_ahead`). Until the step has passed such a layer, its tables stay as they were:
+    a promotion that lands meanwhile gets its entry afterwards. Experts without heat are in no tier
+    after a fill, so the store reads them into layers whose tiers have the room for all of theirs
+    and for the reserve, and the balance between the layers leaves them that room. With
+    `ARES_TEST_HIP_GRAPHS=1` a piece of such layers is recorded as a graph; a piece with another
+    layer in it is launched. A record that names a pick outside both
+    tiers there ends the step with an error, since the kernels may have run without it.
 - *A miss* otherwise goes to the CPU or over the link, per layer and step, by measured costs
   (`CostModel`: a CPU job by the layer's expert types and pairs, timed at load and by every job;
   an upload by its bytes and device), so that the later of the two ends first. On a slow link the
