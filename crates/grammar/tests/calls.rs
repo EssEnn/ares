@@ -875,13 +875,57 @@ fn a_counted_string_has_the_masks_of_its_bounds_far_from_them_and_near_them() {
 }
 
 /// The grammar of calls of one tool `t` whose arguments have the schema `parameters`.
-fn lark_of(parameters: &Json) -> String {
+fn grammar_of(parameters: &Json) -> Result<String, Error> {
     let format = format();
     let tools = [Callable { name: "t", parameters: Some(parameters) }];
-    CallRule { format: &format, tools: &tools, parallel: true, triggered: false }
-        .lark()
-        .expect("a grammar")
+    CallRule { format: &format, tools: &tools, parallel: true, triggered: false }.lark()
 }
+
+/// An argument `key` of a tool with the schema `parameters`, and values of it that are and are
+/// not sentences.
+struct Held {
+    parameters: Value,
+    key: &'static str,
+    are: &'static [&'static str],
+    are_not: &'static [&'static str],
+}
+
+impl Held {
+    fn check(self) {
+        let toy = toy();
+        let lark = grammar_of(&schema(self.parameters)).expect("a grammar");
+        // The one argument any of the tools requires.
+        let before = if lark.contains("<parameter=n>") { &[("n", "1")][..] } else { &[] };
+        let sentence =
+            |value| is_sentence(&toy, &lark, &call("t", &[before, &[(self.key, value)]].concat()));
+        for value in self.are {
+            assert!(sentence(value), "{value}\n{lark}");
+        }
+        for value in self.are_not {
+            assert!(!sentence(value), "{value}\n{lark}");
+        }
+    }
+}
+
+/// An object with the number `x` alone, and `more` members of its schema.
+fn point(more: Value) -> Value {
+    let mut point = json!({
+        "type": "object",
+        "properties": {"x": {"type": "number"}},
+        "required": ["x"],
+        "additionalProperties": false,
+    });
+    point.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    point
+}
+
+/// A list of what `reference` names.
+fn list_of(reference: &str) -> Value {
+    json!({"type": "array", "items": {"$ref": reference}})
+}
+
+const POINTS: &[&str] = &[r#"[{"x": 1}]"#];
+const NO_POINTS: &[&str] = &[r#"[{"y": 1}]"#, r#"["x"]"#];
 
 /// A reference names a place in the whole schema of the tool, wherever that is: a schema
 /// that generators write once and name where it comes again (`#/properties/from`), the
@@ -890,40 +934,22 @@ fn lark_of(parameters: &Json) -> String {
 /// references refused the request, and `#` was the argument in place of the tool.
 #[test]
 fn a_reference_names_a_place_in_the_schema_of_the_tool() {
-    let toy = toy();
-    let point = json!({
-        "type": "object",
-        "properties": {"x": {"type": "number"}},
-        "required": ["x"],
-        "additionalProperties": false,
-    });
-    let holds = |of: Value| {
-        json!({
-            "type": "object",
-            "properties": {"p": of},
-            "required": ["p"],
-            "additionalProperties": false,
-        })
-    };
-    // The schema, the argument, and values of it that are and are not sentences.
+    let point = point(json!({}));
     let cases = [
-        (
-            json!({"properties": {"from": point, "to": {"$ref": "#/properties/from"}}}),
-            "to",
-            vec![r#"{"x": 1}"#],
-            vec![r#"{"y": 1}"#, "3"],
-        ),
-        (
-            json!({"properties": {
-                "from": point,
-                "path": {"type": "array", "items": {"$ref": "#/properties/from"}},
-            }}),
-            "path",
-            vec![r#"[{"x": 1}, {"x": 2}]"#, "[]"],
-            vec!["[1]"],
-        ),
-        (
-            json!({
+        Held {
+            parameters: json!({"properties": {"from": point, "to": {"$ref": "#/properties/from"}}}),
+            key: "to",
+            are: &[r#"{"x": 1}"#],
+            are_not: &[r#"{"y": 1}"#, "3"],
+        },
+        Held {
+            parameters: json!({"properties": {"from": point, "path": list_of("#/properties/from")}}),
+            key: "path",
+            are: &[r#"[{"x": 1}, {"x": 2}]"#, "[]"],
+            are_not: &["[1]"],
+        },
+        Held {
+            parameters: json!({
                 "$id": "https://example.org/tool",
                 "$schema": "http://json-schema.org/draft-07/schema#",
                 "type": "object",
@@ -931,36 +957,46 @@ fn a_reference_names_a_place_in_the_schema_of_the_tool() {
                 "required": ["n"],
                 "additionalProperties": false,
             }),
-            "child",
-            vec![r#"{"n": 1}"#, r#"{"n": 1, "child": {"n": 2}}"#],
-            vec![r#"{"child": {"n": 2}}"#, r#"{"m": 1}"#],
-        ),
-        (
-            json!({
+            key: "child",
+            are: &[r#"{"n": 1}"#, r#"{"n": 1, "child": {"n": 2}}"#],
+            are_not: &[r#"{"child": {"n": 2}}"#, r#"{"m": 1}"#],
+        },
+        Held {
+            parameters: json!({
                 "properties": {"a": {"$ref": "#/components/schemas/a~1b%20c"}},
                 "components": {"schemas": {"a/b c": point}},
             }),
-            "a",
-            vec![r#"{"x": 1}"#],
-            vec![r#"{"y": 1}"#],
-        ),
-        (
-            json!({
+            key: "a",
+            are: &[r#"{"x": 1}"#],
+            are_not: &[r#"{"y": 1}"#],
+        },
+        Held {
+            parameters: json!({
                 "properties": {"a": {
                     "type": "object",
-                    "properties": {"q": {"$ref": "#/$defs/holds"}},
+                    "properties": {"q": {"$ref": "#/$defs/list"}},
                     "additionalProperties": false,
                     "$defs": {"other": {"type": "string"}},
                 }},
-                "$defs": {"holds": holds(json!({"$ref": "#/$defs/point"})), "point": point},
+                "$defs": {"list": list_of("#/$defs/point"), "point": point},
             }),
-            "a",
-            vec![r#"{"q": {"p": {"x": 1}}}"#],
-            vec![r#"{"q": {"p": {"y": 1}}}"#],
-        ),
+            key: "a",
+            are: &[r#"{"q": [{"x": 1}]}"#],
+            are_not: &[r#"{"q": [{"y": 1}]}"#],
+        },
+        // An argument that was a document of its own, and another that refers to it.
+        Held {
+            parameters: json!({"properties": {
+                "a": {"type": "array", "items": {"$ref": "#/$defs/p"}, "$defs": {"p": point}},
+                "b": list_of("#/properties/a"),
+            }}),
+            key: "b",
+            are: &[r#"[[{"x": 1}]]"#],
+            are_not: &[r#"[[{"y": 1}]]"#],
+        },
         // A name that looks like a reference is a name, and a constant is a value.
-        (
-            json!({"properties": {"a": {
+        Held {
+            parameters: json!({"properties": {"a": {
                 "type": "object",
                 "properties": {
                     "$ref": {"type": "integer"},
@@ -968,22 +1004,70 @@ fn a_reference_names_a_place_in_the_schema_of_the_tool() {
                 },
                 "additionalProperties": false,
             }}}),
-            "a",
-            vec![r##"{"$ref": 1, "k": {"$ref": "#/properties/a"}}"##],
-            vec![r#"{"$ref": "x"}"#],
-        ),
+            key: "a",
+            are: &[r##"{"$ref": 1, "k": {"$ref": "#/properties/a"}}"##],
+            are_not: &[r#"{"$ref": "x"}"#],
+        },
     ];
-    for (parameters, key, are, are_not) in cases {
-        let lark = lark_of(&schema(parameters));
-        // The one argument any of the tools requires.
-        let before = if lark.contains("<parameter=n>") { &[("n", "1")][..] } else { &[] };
-        let sentence =
-            |value| is_sentence(&toy, &lark, &call("t", &[before, &[(key, value)]].concat()));
-        for value in are {
-            assert!(sentence(value), "{value}\n{lark}");
-        }
-        for value in are_not {
-            assert!(!sentence(value), "{value}\n{lark}");
-        }
+    cases.into_iter().for_each(Held::check);
+}
+
+/// A reference may name a schema by its `$id`, whole or relative to the one around it, or by its
+/// `$anchor`, in the definitions of the tool and in an argument's own.
+#[test]
+fn a_reference_names_a_schema_by_its_address_or_its_anchor() {
+    let in_tool = |reference: &str, names: Value| json!({"properties": {"a": list_of(reference)}, "$defs": {"p": point(names)}});
+    let in_argument = |reference: &str, id: Value, names: Value| {
+        let mut argument = list_of(reference);
+        argument["$defs"] = json!({"p": point(names)});
+        argument.as_object_mut().unwrap().extend(id.as_object().unwrap().clone());
+        json!({"properties": {"a": argument}})
+    };
+    let id = "https://example.org/point";
+    let mut tool = in_tool("https://example.org/tool#/$defs/p", json!({}));
+    tool["$id"] = json!("https://example.org/tool");
+    let cases = [
+        in_tool("#point", json!({"$anchor": "point"})),
+        in_tool(id, json!({"$id": id})),
+        in_tool("/point", json!({"$id": "/point"})),
+        in_tool("point", json!({"$id": "point"})),
+        tool,
+        in_argument("#point", json!({}), json!({"$anchor": "point"})),
+        in_argument(
+            "https://example.org/a#/$defs/p",
+            json!({"$id": "https://example.org/a"}),
+            json!({}),
+        ),
+        in_argument("point", json!({"$id": "https://example.org/a"}), json!({"$id": id})),
+    ];
+    for parameters in cases {
+        Held { parameters, key: "a", are: POINTS, are_not: NO_POINTS }.check();
+    }
+}
+
+/// Inside a schema with an `$id` of its own, `#` is that schema: a definition of the same name
+/// in the tool is another one. An `$id` that is no address changes nothing.
+#[test]
+fn a_reference_starts_at_the_nearest_schema_with_an_address() {
+    let text = json!({"type": "string"});
+    let own = json!({
+        "$id": "https://example.org/a",
+        "type": "array",
+        "items": {"$ref": "#/$defs/p"},
+        "$defs": {"p": point(json!({}))},
+    });
+    let mut no_address = list_of("#/$defs/p");
+    no_address["$id"] = json!("not an address");
+    let cases = [
+        json!({"properties": {"a": own}, "$defs": {"p": text}}),
+        json!({"properties": {"a": {"$ref": "#/$defs/list"}}, "$defs": {"p": text, "list": own}}),
+        json!({"properties": {"a": {"$ref": "#/$defs/list/$defs/again"}}, "$defs": {"p": text, "list": {
+            "$id": "list",
+            "$defs": {"p": point(json!({})), "again": list_of("#/$defs/p")},
+        }}}),
+        json!({"properties": {"a": no_address}, "$defs": {"p": point(json!({}))}}),
+    ];
+    for parameters in cases {
+        Held { parameters, key: "a", are: POINTS, are_not: NO_POINTS }.check();
     }
 }
