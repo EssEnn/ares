@@ -940,6 +940,10 @@ impl Shared {
                 }
             }
         };
+        // An unload asked for meanwhile has nothing to unload: it is not the next load's.
+        if state.entries[index].phase != Phase::Loaded {
+            state.entries[index].unload_asked = false;
+        }
         if let Some(why) = failed {
             let entry = &mut state.entries[index];
             entry.phase = Phase::Unloaded;

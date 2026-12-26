@@ -655,6 +655,8 @@ nowhere) fails the load.
   one that has begun is finished and leaves the model loaded and idle.
 - One task does every load and unload, one at a time, so what the devices report free is what the
   next load plans against.
+- Of a load and an unload asked for by name the later one counts, whatever the model is doing.
+  Each looks again whether there is a reason for it when it begins, under the lock that begins it.
 - A model by name may need a download first, a step of its own beside the manager
   ([Models by name](models-by-name.md)).
 

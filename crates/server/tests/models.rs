@@ -1159,6 +1159,24 @@ async fn an_unload_takes_back_a_load_that_is_about_to_begin() {
 }
 
 #[tokio::test]
+async fn an_unload_asked_for_during_a_load_that_fails_is_not_the_next_loads() {
+    let w = world(THREE, &[10, 10]);
+    w.machine.broken_files.lock().unwrap().insert("a".into());
+    let plan = w.machine.plan_latch("a");
+    w.models.ask_load("a").expect("a preset");
+    w.until_logged("plan a").await;
+    w.models.ask_unload("a").expect("a preset");
+    plan.open();
+    w.until("a", "failed").await;
+    // The file is good again, and the model stays after the request that loads it.
+    w.machine.broken_files.lock().unwrap().clear();
+    drop(w.models.acquire("a").await.expect("a loads"));
+    drop(w.models.acquire("d").await.expect("d loads"));
+    assert!(w.is("a", "loaded"));
+    assert_eq!(w.machine.log(), ["plan a", "load a", "load d"]);
+}
+
+#[tokio::test]
 async fn models_marked_for_it_are_loaded_at_start_and_one_model_alone_is_never_unloaded() {
     let ini = "\
 [a]
