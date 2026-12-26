@@ -25,7 +25,7 @@
 
 use ares_api::{Json, ToolFormat};
 
-use crate::references::{Document, Place};
+use crate::references::{Document, Place, Room};
 use crate::schema::with_options;
 use crate::{Error, strings};
 
@@ -269,6 +269,7 @@ impl CallRule<'_> {
         }
         let mut rules = Vec::new();
         let mut uses_text = false;
+        let mut room = Room::new();
         let (mut first, mut next) = (Vec::new(), Vec::new());
         for (index, tool) in self.tools.iter().enumerate() {
             let name = tool.name;
@@ -283,7 +284,7 @@ impl CallRule<'_> {
                 rules.push(format!("a{index}: %json {}", arguments_schema(tool)?));
                 format!("a{index} ")
             } else {
-                self.body(index, tool, &mut rules, &mut uses_text)?
+                self.body(index, tool, &mut rules, &mut uses_text, &mut room)?
             };
             rules.push(format!("b{index}: {body}{}", literal(&format.call_close)));
             let header = |open: &str| literal(&format!("{open}{name}{}", format.name_close));
@@ -319,6 +320,7 @@ impl CallRule<'_> {
         tool: &Callable<'_>,
         rules: &mut Vec<String>,
         uses_text: &mut bool,
+        room: &mut Room,
     ) -> Result<String, Error> {
         let format = self.format;
         let document = Document::new(tool.parameters.unwrap_or(&Json::Null));
@@ -343,7 +345,7 @@ impl CallRule<'_> {
             let schema = object.argument(schema);
             let kinds = ValueTypes::of_schema(schema, &document);
             let value = if !kinds.has_string() {
-                rules.push(format!("j{index}_{at}: %json {}", embedded(schema, &document)?));
+                rules.push(format!("j{index}_{at}: %json {}", embedded(schema, &document, room)?));
                 format!("j{index}_{at} {}", literal(&format.param_close))
             } else if let Some(strings) = choices(schema, &document).filter(|_| kinds.only_string())
             {
@@ -434,10 +436,14 @@ fn arguments_schema(tool: &Callable<'_>) -> Result<String, Error> {
 /// The schema of one argument as the engine reads it inside a grammar: with
 /// what its references name in the tool's schema, and with the options every
 /// schema of a request is read with.
-fn embedded<'a>(schema: Place<'a>, document: &Document<'a>) -> Result<String, Error> {
+fn embedded<'a>(
+    schema: Place<'a>,
+    document: &Document<'a>,
+    room: &mut Room,
+) -> Result<String, Error> {
     let schema = match schema.schema {
         Json::Bool(true) => Json::Object(Vec::new()),
-        _ => document.taken_out(schema),
+        _ => document.taken_out(schema, room)?,
     };
     Ok(serde_json::to_string(&with_options(schema)?).expect("a JSON value is JSON"))
 }

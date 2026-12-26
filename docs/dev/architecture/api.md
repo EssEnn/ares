@@ -460,7 +460,8 @@ engine's Lark syntax, after llama-server's grammar for this format
   `$ref` is read in the tool's whole schema as the engine reads one in a whole schema: a pointer
   (`#/properties/from`, `#`) or an `$anchor` from the nearest schema around it with an `$id`, or
   the `$id` of another schema. What the argument's references reach goes with it
-  (`crates/grammar/src/references.rs`).
+  (`crates/grammar/src/references.rs`). Each argument has its own copy, so all of a request's
+  tools may take 16 MiB with their copies; past that the request is refused with a 400.
 - A value that can only be a string is text up to the closing tag, or one of its `enum` or
   `const` strings. Its schema's rules still apply (`crates/grammar/src/strings.rs`): `pattern` as
   JSON Schema reads one (unanchored unless `^` or `$`, also inside a group or alternation at the

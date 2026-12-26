@@ -15,6 +15,36 @@ use std::collections::{HashMap, HashSet};
 use ares_api::Json;
 use referencing::{Uri, UriRef, uri};
 
+use crate::Error;
+
+/// The most bytes that the arguments of all tools of a request may take with what their
+/// references reach. Every argument takes its own copy, so arguments that refer to each other
+/// take the square of their number. Schemas that people write stay far below it.
+const MOST_BYTES: usize = 16 << 20;
+
+/// Objects of up to this many members are looked through for a name; larger ones get an index.
+const SCANNED: usize = 16;
+
+/// What is left of [`MOST_BYTES`] for the tools of one request.
+pub(crate) struct Room(usize);
+
+impl Room {
+    pub(crate) fn new() -> Self {
+        Self(MOST_BYTES)
+    }
+
+    fn take(&mut self, bytes: usize) -> Result<(), Error> {
+        self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
+            Error::Schema(format!(
+                "the arguments of the tools refer to so many schemas that they take more than \
+                 {} MiB together",
+                MOST_BYTES >> 20
+            ))
+        })?;
+        Ok(())
+    }
+}
+
 /// What tells two places of a document apart: the schema, and the argument it stands in.
 type Key = (*const Json, *const Json);
 
@@ -63,6 +93,8 @@ pub(crate) struct Document<'a> {
     names: OnceCell<Names<'a>>,
     /// The references looked up so far, by the schema that `#` names and the argument.
     targets: RefCell<HashMap<(Key, &'a str), Option<Place<'a>>>>,
+    /// The members of the objects with many that a pointer went through.
+    wide: RefCell<HashMap<*const Json, HashMap<&'a str, &'a Json>>>,
 }
 
 impl<'a> Document<'a> {
@@ -71,6 +103,7 @@ impl<'a> Document<'a> {
             root: Place { schema: root, base: root, argument: None },
             names: OnceCell::new(),
             targets: RefCell::default(),
+            wide: RefCell::default(),
         }
     }
 
@@ -120,13 +153,27 @@ impl<'a> Document<'a> {
         let mut place = base;
         let mut in_arguments = false;
         for (depth, token) in pointer.split('/').enumerate() {
-            // One step of a pointer, with its escapes.
-            let schema = place.schema.pointer(&format!("/{token}"))?;
+            let schema = self.step(place.schema, token)?;
             place = if in_arguments { place.argument(schema) } else { place.inside(schema) };
             in_arguments =
                 depth == 0 && token == "properties" && std::ptr::eq(base.schema, self.root.schema);
         }
         Some(place)
+    }
+
+    /// One step of a pointer from `schema`.
+    fn step(&self, schema: &'a Json, token: &str) -> Option<&'a Json> {
+        match schema {
+            Json::Object(members) if members.len() > SCANNED => {
+                let name = token.replace("~1", "/").replace("~0", "~");
+                let mut wide = self.wide.borrow_mut();
+                let by_name = wide.entry(schema).or_insert_with(|| {
+                    members.iter().map(|(name, value)| (name.as_str(), value)).collect()
+                });
+                by_name.get(name.as_str()).copied()
+            }
+            _ => schema.pointer(&format!("/{token}")),
+        }
     }
 
     fn names(&self) -> &Names<'a> {
@@ -143,8 +190,8 @@ impl<'a> Document<'a> {
     /// The schema of an argument as a document of its own: every place its references reach is a
     /// definition of it, once, and the references name those. A reference that names nothing
     /// stays one that names nothing, for the engine to refuse.
-    pub(crate) fn taken_out(&self, argument: Place<'a>) -> Json {
-        let reached = Reached::from(argument, self);
+    pub(crate) fn taken_out(&self, argument: Place<'a>, room: &mut Room) -> Result<Json, Error> {
+        let reached = Reached::from(argument, self, room)?;
         let mut whole = reached.named(argument);
         let copies = reached.places.iter().map(|place| reached.copy(*place));
         let definitions: Vec<_> =
@@ -152,7 +199,7 @@ impl<'a> Document<'a> {
         if !definitions.is_empty() {
             whole.insert("$defs", Json::Object(definitions));
         }
-        whole
+        Ok(whole)
     }
 }
 
@@ -207,34 +254,38 @@ struct Reached<'d, 'a> {
 
 impl<'d, 'a> Reached<'d, 'a> {
     /// The places that `start` reaches, over any number of references.
-    fn from(start: Place<'a>, document: &'d Document<'a>) -> Self {
+    fn from(start: Place<'a>, document: &'d Document<'a>, room: &mut Room) -> Result<Self, Error> {
         let (places, numbers, seen) = (Vec::new(), HashMap::new(), HashSet::new());
         let mut reached = Self { document, places, numbers, seen };
-        reached.follow(start);
+        reached.follow(start, room)?;
         // A place may reach further ones, which come after it.
         let mut next = 0;
         while let Some(place) = reached.places.get(next).copied() {
-            reached.follow(place);
+            reached.follow(place, room)?;
             next += 1;
         }
-        reached
+        Ok(reached)
     }
 
-    /// Collects the places that the references in `place` name.
-    fn follow(&mut self, place: Place<'a>) {
+    /// Collects the places that the references in `place` name, and takes the room of its copy.
+    fn follow(&mut self, place: Place<'a>, room: &mut Room) -> Result<(), Error> {
         let members = match place.schema {
             Json::Object(members) => members,
             Json::Array(items) => {
-                return items.iter().for_each(|item| self.follow(place.inside(item)));
+                room.take(2 + items.len())?;
+                return items.iter().try_for_each(|item| self.follow(place.inside(item), room));
             }
-            _ => return,
+            value => return room.take(bytes(value)),
         };
         if !self.seen.insert(place.schema) {
-            return;
+            return Ok(());
         }
+        room.take(2)?;
         for (key, value) in members {
+            room.take(key.len() + 4)?;
             match (key.as_str(), value) {
                 ("$ref", Json::String(reference)) => {
+                    room.take(bytes(value))?;
                     if let Some(target) = self.document.target(reference, place) {
                         let next = self.places.len();
                         if *self.numbers.entry(target.schema).or_insert(next) == next {
@@ -243,16 +294,19 @@ impl<'d, 'a> Reached<'d, 'a> {
                     }
                 }
                 _ => match holds(key, value) {
-                    Holds::Values | Holds::Definitions(_) => {}
+                    Holds::Values => room.take(bytes(value))?,
+                    Holds::Definitions(_) => {}
                     Holds::Named(schemas) => {
-                        for (_, schema) in schemas {
-                            self.follow(place.inside(schema));
+                        for (name, schema) in schemas {
+                            room.take(name.len() + 4)?;
+                            self.follow(place.inside(schema), room)?;
                         }
                     }
-                    Holds::Schemas => self.follow(place.inside(value)),
+                    Holds::Schemas => self.follow(place.inside(value), room)?,
                 },
             }
         }
+        Ok(())
     }
 
     /// `place` where another schema holds it: its copy, or a reference to it when it is one of
@@ -343,6 +397,19 @@ fn address(schema: &Json) -> Option<&str> {
     let address = schema.get("$id")?.as_str()?.trim_end_matches('#');
     let is = !address.is_empty() && !address.starts_with('#') && UriRef::parse(address).is_ok();
     is.then_some(address)
+}
+
+/// About the bytes `value` takes as text.
+fn bytes(value: &Json) -> usize {
+    match value {
+        Json::Null | Json::Bool(_) => 5,
+        Json::Int(_) | Json::Uint(_) | Json::Float(_) => 8,
+        Json::String(text) => text.len() + 2,
+        Json::Array(items) => 2 + items.iter().map(|item| bytes(item) + 1).sum::<usize>(),
+        Json::Object(members) => {
+            2 + members.iter().map(|(key, value)| key.len() + 4 + bytes(value)).sum::<usize>()
+        }
+    }
 }
 
 /// A fragment without the escapes of a URI (`%20`). One that is no UTF-8 without them stays as

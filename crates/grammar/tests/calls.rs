@@ -1098,3 +1098,24 @@ fn a_place_reached_in_two_ways_counts_once() {
     }
     .check();
 }
+
+/// `count` arguments that each list the next one, the last the first.
+fn ring(count: usize) -> Json {
+    let argument =
+        |at: usize| (format!("a{at}"), list_of(&format!("#/properties/a{}", (at + 1) % count)));
+    let properties: serde_json::Map<_, _> = (0..count).map(argument).collect();
+    schema(json!({"type": "object", "properties": properties}))
+}
+
+/// Every argument takes along what it refers to, so arguments that refer to each other take the
+/// square of their number: up to a limit, past which the tools are refused by name.
+#[test]
+fn tools_whose_arguments_refer_to_too_much_are_refused() {
+    let small = ring(100);
+    let written = serde_json::to_string(&small).unwrap().len();
+    assert!(grammar_of(&small).expect("a grammar").len() < 110 * written);
+    let started = std::time::Instant::now();
+    let error = grammar_of(&ring(4000)).unwrap_err().to_string();
+    assert!(error.contains("16 MiB together"), "{error}");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
