@@ -37,7 +37,7 @@ use super::runtime::{Choice, PassKey, PassLoan, StageCost};
 use super::yielding::Yielding;
 use crate::blocks::far::{FarPools, FarTotals, Yield};
 use crate::mixture::backend::prelude::*;
-use crate::qwen4exp::Config;
+use crate::pipeline::Shape;
 use ares_gpu::Cuda;
 
 /// How many layers a device thread enqueues ahead of the last layer of its
@@ -389,7 +389,7 @@ impl<B: MixtureGpu> Flow<B> {
     /// layer that a wide step found in a slot are hits and the others are picks the store
     /// counts when it brings them (as misses, never as hits).
     /// The totals are added to under the feed lock, so that what the feed has counted and the
-    /// totals always sum to every count once (`Qwen4Exp::expert_counts` reads both).
+    /// totals always sum to every count once (`Mixture::expert_counts` reads both).
     pub(super) fn fold_wide(&self) {
         let mut feed = self.lock_feed();
         let wide = feed.take_wide();
@@ -520,7 +520,7 @@ impl<B: MixtureGpu> Flow<B> {
     /// not inside the step (see "Host memory" in `docs/dev/architecture/host-memory.md`).
     pub(super) fn before_step(&self, record: &RecordView<'_>) -> Result<(), ModelError> {
         let mut feed = self.lock_feed();
-        // The number `begin` knows the step by (see `Qwen4ExpDevice::enqueue_step`) is the
+        // The number `begin` knows the step by (see `MixtureDevice::enqueue_step`) is the
         // record's plus one.
         let mut tier = TierYield::new(&mut feed, false);
         let prepared = self.far.before_step(record, &mut tier);
@@ -1358,12 +1358,12 @@ pub(super) struct Routing {
 
 impl Routing {
     /// What part `index` of `placement` routes and computes.
-    pub(super) fn of(placement: &Placement, c: &Config, index: usize) -> Self {
+    pub(super) fn of(placement: &Placement, c: &Shape, index: usize) -> Self {
         let Some(tensor) = &placement.tensor else { return Self::default() };
         Self {
             mixer: Some(tensor.mixer).filter(|m| *m != index),
             owned: Some(
-                (0..c.n_layer)
+                (0..c.n_layer())
                     .map(|layer| {
                         (0..c.experts().count as u32)
                             .map(|expert| placement.owner(layer, expert) == index)

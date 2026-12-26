@@ -50,7 +50,7 @@ The model decides what a device takes, not the server:
 
 - a dense model: `ares_model::dense::Estimate` (`plan.rs`, the placement `Dense::new` makes,
   each device's `Footprint`);
-- the mixtures: `ares_model::qwen4exp::device::runtime::plan` (placement, pages, slot floors,
+- the mixtures: `ares_model::mixture::runtime::plan` (placement, pages, slot floors,
   lent rows).
 
 ## The plan of a load
@@ -744,7 +744,7 @@ running requests; a forced unload is not built.
   ([above](#the-restart-in-place)).
 - On the first signal the server stops, then unloads every model before exiting. A running load
   finishes only its weights: the loader is told (`Loader::stop`, `Models::stop_loads`) and the
-  fill of the expert tiers that follows ends at its next turn (`Qwen4Exp::with_stop`). Nothing more
+  fill of the expert tiers that follows ends at its next turn (`Mixture::with_stop`). Nothing more
   is loaded, and a request waiting for an unloaded model is told the server stops
   (`Models::drain`). Loaded models serve running requests until the shutdown.
 
