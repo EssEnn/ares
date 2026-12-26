@@ -4,7 +4,7 @@
 
 use ares_cuda::{AmdGpu, DeviceInfo, Vendor};
 
-use super::devices::{NO_HIP_KERNELS, NO_KERNELS, default_backend, old_driver};
+use super::devices::{NO_HIP_KERNELS, NO_KERNELS, card_names, default_backend, old_driver};
 use super::{LoadError, join, refuse};
 use crate::plan::{Backend, LoadOptions};
 
@@ -74,7 +74,8 @@ fn message(lacks: &[(Backend, String)]) -> String {
 
 /// Why the default did not take HIP, in a build with kernels for the AMD targets `built`, on a
 /// machine whose AMD GPUs Linux knows as `cards`; `None` in a build without such kernels,
-/// where HIP is no way to a GPU. `hip` asks HIP for its devices, and is called only where there is a
+/// where HIP is no way to a GPU. An integrated GPU does not count, as in the default's own
+/// choice ([`card_names`]). `hip` asks HIP for its devices, and is called only where there is a
 /// card for it.
 fn hip_not_taken(
     cards: &[AmdGpu],
@@ -84,25 +85,20 @@ fn hip_not_taken(
     if built.is_empty() {
         return None;
     }
-    let mut names: Vec<String> = Vec::new();
-    for card in cards.iter().filter(|card| card.gfx.runs(built)) {
-        let name = card.gfx.class_name();
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    if names.is_empty() {
+    let Some(names) = card_names(cards, built) else {
         return Some(format!(
-            "Linux reports no AMD card of a target this build has kernels for ({})",
+            "Linux reports no AMD card of a target this build has kernels for ({}); integrated \
+             GPUs are left out",
             built.join(", ")
         ));
-    }
+    };
+    let of_a_card =
+        |info: &DeviceInfo| !info.is_integrated() && info.gfx.is_some_and(|gfx| gfx.runs(built));
     Some(match hip() {
-        Ok(known) if known.iter().any(|info| info.gfx.is_some_and(|gfx| gfx.runs(built))) => {
+        Ok(known) if known.iter().any(of_a_card) => {
             format!(
-                "--backend hip tries the kernels this build has for {}, which are for testers so \
-                 far",
-                join(names, ", ")
+                "--backend hip tries the kernels this build has for {names}, which are for \
+                 testers so far"
             )
         }
         found => hip_lacks(found),
@@ -324,15 +320,21 @@ mod tests {
         let not_asked = || -> ares_cuda::Result<Vec<DeviceInfo>> { panic!("HIP was asked") };
         let built = ["gfx11-generic", "gfx12-generic"];
         assert_eq!(hip_not_taken(&[gpu(0x1201)], &[], not_asked), None);
-        for cards in [vec![], vec![gpu(0x1030)]] {
+        // No AMD GPU, one this build has no code for, or only an integrated one, which the log's
+        // reason for Vulkan leaves out too.
+        for cards in [vec![], vec![gpu(0x1030)], vec![gpu(0x1103)]] {
             let said = hip_not_taken(&cards, &built, not_asked).unwrap();
-            assert!(said.ends_with("kernels for (gfx11-generic, gfx12-generic)"), "{said}");
+            assert!(said.contains("kernels for (gfx11-generic, gfx12-generic)"), "{said}");
+            assert!(said.contains("integrated GPUs are left out"), "{said}");
         }
         let cards = [gpu(0x1201), gpu(0x1201)];
         let told = |found| hip_not_taken(&cards, &built, move || found).unwrap();
         let said = told(Ok(vec![reported(0x1201)]));
         assert!(said.starts_with("--backend hip tries the kernels"), "{said}");
         assert_eq!(said.matches("RDNA 4").count(), 1, "{said}");
+        // ROCm reports the integrated GPU beside the card, and not the card.
+        let said = told(Ok(vec![reported(0x1103)]));
+        assert!(!said.contains("tries the kernels"), "{said}");
         let amd = |why: String| ares_cuda::Error::LibraryNotFound(Vendor::Amd, why);
         let missing = amd(format!("libamdhip64.so.7: libamdhip64.so.7: {NOT_THERE}"));
         let missing = told(Err(missing));

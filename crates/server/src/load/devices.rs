@@ -700,18 +700,9 @@ fn with_amd_cards(
     (built, tested): (&[&str], &[&str]),
     hip: impl FnOnce() -> ares_cuda::Result<Vec<DeviceInfo>>,
 ) -> (Backend, String) {
-    let named = |targets: &[&str]| -> Option<String> {
-        let mut names: Vec<String> = Vec::new();
-        for card in cards.iter().filter(|c| !c.gfx.is_integrated() && c.gfx.runs(built)) {
-            let name = card.gfx.class_name();
-            if card.gfx.runs(targets) && !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        (!names.is_empty()).then(|| join(names, ", "))
-    };
-    let Some(runs) = named(tested) else {
-        let untried = named(built).map_or(String::new(), |cards| {
+    let of_built: Vec<AmdGpu> = cards.iter().filter(|c| c.gfx.runs(built)).copied().collect();
+    let Some(runs) = card_names(&of_built, tested) else {
+        let untried = card_names(&of_built, built).map_or(String::new(), |cards| {
             format!(
                 "; --backend hip tries the kernels this build has for {cards}, which are for \
                  testers so far"
@@ -731,6 +722,19 @@ fn with_amd_cards(
             (Backend::Vulkan, format!("{why}; {runs} would run through HIP, but {error}"))
         }
     }
+}
+
+/// The generations of the AMD GPUs `cards` that are of one of `targets`, each once; `None` where
+/// there is none. An integrated GPU does not count: it runs through HIP only by name.
+pub(super) fn card_names(cards: &[AmdGpu], targets: &[&str]) -> Option<String> {
+    let mut names: Vec<String> = Vec::new();
+    for card in cards.iter().filter(|c| !c.gfx.is_integrated() && c.gfx.runs(targets)) {
+        let name = card.gfx.class_name();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    (!names.is_empty()).then(|| join(names, ", "))
 }
 
 /// The backend of a load the operator named none for, from what the CUDA driver reported, and
