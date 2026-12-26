@@ -30,7 +30,10 @@ tiers start empty and the first texts wait for the drive.
     the slots).
   - Behind them, the next hottest go into RAM as far as the tier has room: a free slot, or a
     member worth nothing there (no heat, or a copy of an expert VRAM holds). Nothing in RAM
-    worth something is evicted for a fill, and nothing without heat is brought.
+    worth something is evicted for a fill, and nothing without heat is brought. A record of a
+    step that read experts where they lie also holds RAM slots: before a fill gives an expert up
+    for want of one, it lets go of such records, once a call (`far_settle`), since no step runs
+    then.
   - Reads go layer by layer in file order, VRAM's experts before RAM's in each layer (VRAM's
     pass through RAM slots, which RAM's would otherwise take first), each group as it lies in
     the tensors, 32 at a time as demand reads (three reads of about 0.5 MiB each). Each goes
