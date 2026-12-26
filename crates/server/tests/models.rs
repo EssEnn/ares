@@ -75,6 +75,8 @@ struct Machine {
     latches: Mutex<HashMap<String, Gate>>,
     /// Unloads that wait for the test.
     unload_latches: Mutex<HashMap<String, Gate>>,
+    /// Loads that wait for the test before they look for room.
+    plans: Mutex<HashMap<String, Gate>>,
     /// Models whose file is broken.
     broken_files: Mutex<HashSet<String>>,
     /// Models whose load fails with an error that takes the devices from the
@@ -113,6 +115,14 @@ impl Machine {
     fn latch(&self, model: &str) -> Gate {
         let latch = Gate::default();
         self.latches.lock().unwrap().insert(model.to_owned(), latch.clone());
+        latch
+    }
+
+    /// The model's next load looks for room once the test opens the gate; it logs that it
+    /// has begun.
+    fn plan_latch(&self, model: &str) -> Gate {
+        let latch = Gate::default();
+        self.plans.lock().unwrap().insert(model.to_owned(), latch.clone());
         latch
     }
 
@@ -184,6 +194,11 @@ impl Loader for Loads {
         let machine = &self.0;
         let id = preset.id.clone();
         machine.sites.lock().unwrap().push((id.clone(), *site));
+        let plan = machine.plans.lock().unwrap().remove(&id);
+        if let Some(latch) = plan {
+            machine.log.lock().unwrap().push(format!("plan {id}"));
+            latch.wait();
+        }
         if machine.broken_files.lock().unwrap().contains(&id) {
             return Err(LoadFailure::Failed(format!("the file of {id} is not a model")));
         }
@@ -1036,6 +1051,27 @@ async fn an_unload_takes_back_the_load_asked_for_while_the_model_is_unloaded() {
     drop(w.models.acquire("b").await.expect("b loads"));
     assert!(w.is("a", "unloaded"));
     assert_eq!(w.machine.log(), ["load a", "unload a", "load b"]);
+}
+
+/// Two models that do not fit the device together.
+const EITHER: &str = "[a]\nmodel = /a.gguf\ncontext = 8\n[b]\nmodel = /b.gguf\ncontext = 8\n";
+
+#[tokio::test]
+async fn a_load_asked_for_while_the_model_loads_outlives_the_request_that_began_it() {
+    let w = world(EITHER, &[10]);
+    let on_b = w.models.acquire("b").await.expect("b loads");
+    let plan = w.machine.plan_latch("a");
+    let gone = w.request("a");
+    w.until_logged("plan a").await;
+    w.models.ask_load("a").expect("a preset");
+    gone.abort();
+    let _ = gone.await;
+    // It finds no room beside b, which is busy, and waits for it.
+    plan.open();
+    eventually("a to wait for room", || w.status("a").1.is_some()).await;
+    drop(on_b);
+    w.until("a", "loaded").await;
+    assert_eq!(w.machine.log(), ["load b", "plan a", "unload b", "load a"]);
 }
 
 #[tokio::test]

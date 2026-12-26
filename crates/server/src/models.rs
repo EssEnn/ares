@@ -1393,7 +1393,10 @@ impl Models {
             }
             // It joins the line of loads when the unload that runs has ended.
             Phase::Unloading => entry.asked = true,
-            Phase::Loading | Phase::Loaded => {}
+            // The load that runs is its own from now on, also when that finds no room and
+            // the request that wanted it goes away.
+            Phase::Loading => entry.asked = true,
+            Phase::Loaded => {}
         }
         drop(state);
         shared.changed();
