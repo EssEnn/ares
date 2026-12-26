@@ -73,6 +73,8 @@ struct Machine {
     log: Mutex<Vec<String>>,
     /// Loads that wait for the test.
     latches: Mutex<HashMap<String, Gate>>,
+    /// Unloads that wait for the test.
+    unload_latches: Mutex<HashMap<String, Gate>>,
     /// Models whose file is broken.
     broken_files: Mutex<HashSet<String>>,
     /// Models whose load fails with an error that takes the devices from the
@@ -111,6 +113,13 @@ impl Machine {
     fn latch(&self, model: &str) -> Gate {
         let latch = Gate::default();
         self.latches.lock().unwrap().insert(model.to_owned(), latch.clone());
+        latch
+    }
+
+    /// The model's next unload lasts until the test opens the gate.
+    fn unload_latch(&self, model: &str) -> Gate {
+        let latch = Gate::default();
+        self.unload_latches.lock().unwrap().insert(model.to_owned(), latch.clone());
         latch
     }
 
@@ -158,6 +167,10 @@ impl Unit for Running {
     }
 
     fn unload(self: Box<Self>) {
+        let latch = self.machine.unload_latches.lock().unwrap().remove(&self.id);
+        if let Some(latch) = latch {
+            latch.wait();
+        }
         let mut free = self.machine.free.lock().unwrap();
         for (device, units) in &self.taken {
             free[*device] += units;
@@ -982,6 +995,48 @@ async fn a_load_whose_failure_lost_the_devices_asks_for_a_restart() {
 }
 
 // --- start and shutdown -----------------------------------------------------------
+
+#[tokio::test]
+async fn a_load_asked_for_while_the_model_is_unloaded_follows_the_unload() {
+    let w = world(THREE, &[10, 10]);
+    drop(w.models.acquire("a").await.expect("a loads"));
+    let (_, mut events) = w.models.watch();
+    let latch = w.machine.unload_latch("a");
+    w.models.ask_unload("a").expect("a preset");
+    w.until("a", "unloading").await;
+    w.models.ask_load("a").expect("a preset");
+    assert!(w.is("a", "unloading"), "the unload that runs is ended first");
+    latch.open();
+    w.until("a", "loaded").await;
+    assert_eq!(w.machine.log(), ["load a", "unload a", "load a"]);
+    let mut said = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        said.push(event.status);
+    }
+    assert_eq!(said, ["unloading", "unloaded", "loading", "loaded"]);
+    // It was for that unload alone: the next one leaves the model unloaded.
+    w.models.ask_unload("a").expect("a preset");
+    w.until("a", "unloaded").await;
+    drop(w.models.acquire("b").await.expect("b loads"));
+    assert!(w.is("a", "unloaded"));
+}
+
+#[tokio::test]
+async fn an_unload_takes_back_the_load_asked_for_while_the_model_is_unloaded() {
+    let w = world(THREE, &[10, 10]);
+    drop(w.models.acquire("a").await.expect("a loads"));
+    let latch = w.machine.unload_latch("a");
+    w.models.ask_unload("a").expect("a preset");
+    w.until("a", "unloading").await;
+    w.models.ask_load("a").expect("a preset");
+    w.models.ask_unload("a").expect("a preset");
+    latch.open();
+    w.until("a", "unloaded").await;
+    // The manager does one thing at a time: a load of a would come before b's.
+    drop(w.models.acquire("b").await.expect("b loads"));
+    assert!(w.is("a", "unloaded"));
+    assert_eq!(w.machine.log(), ["load a", "unload a", "load b"]);
+}
 
 #[tokio::test]
 async fn models_marked_for_it_are_loaded_at_start_and_one_model_alone_is_never_unloaded() {

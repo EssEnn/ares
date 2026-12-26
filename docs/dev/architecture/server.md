@@ -719,7 +719,7 @@ with the same formats and split resumes from there ([Prompt cache](prompt-cache.
 | Endpoint | What it does |
 | --- | --- |
 | `GET /v1/models` | every preset in file order: `id`, `aliases`, `status` (`{"value": "unloaded" \| "loading" \| "loaded" \| "unloading" \| "failed", "reason"}`), `defaults` and `max_tokens_limit` ([API](api.md#the-defaults-of-a-models-requests)), and `created` and `context_length` once loaded |
-| `POST /models/load` `{"model": id}` | queues the load, answers `{"success": true}` at once |
+| `POST /models/load` `{"model": id}` | queues the load, answers `{"success": true}` at once; a model that is being unloaded is loaded after that |
 | `POST /models/unload` `{"model": id}` | no new requests; unloaded when running ones end; answers `{"success": true}` at once |
 | `GET /models/sse` | Server-Sent Events: every model's state, then every change, as `{"model", "event": "model_status", "data": {"status", "reason"}}` |
 | `GET /metrics?model=id` | one loaded model's statistics; `model` may be left out with one model |
