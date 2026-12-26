@@ -77,6 +77,8 @@ struct Machine {
     unload_latches: Mutex<HashMap<String, Gate>>,
     /// Loads that wait for the test before they look for room.
     plans: Mutex<HashMap<String, Gate>>,
+    /// Looks for what is to be fetched that wait for the test.
+    looks: Mutex<HashMap<String, Gate>>,
     /// Models whose file is broken.
     broken_files: Mutex<HashSet<String>>,
     /// Models whose load fails with an error that takes the devices from the
@@ -123,6 +125,14 @@ impl Machine {
     fn plan_latch(&self, model: &str) -> Gate {
         let latch = Gate::default();
         self.plans.lock().unwrap().insert(model.to_owned(), latch.clone());
+        latch
+    }
+
+    /// The look for what the model's next load has to fetch lasts until the test opens the
+    /// gate; it logs that it has begun.
+    fn look_latch(&self, model: &str) -> Gate {
+        let latch = Gate::default();
+        self.looks.lock().unwrap().insert(model.to_owned(), latch.clone());
         latch
     }
 
@@ -263,6 +273,11 @@ impl Loader for Loads {
     }
 
     fn fetches(&self, preset: &Preset, _: Option<u64>) -> Option<String> {
+        let look = self.0.looks.lock().unwrap().remove(&preset.id);
+        if let Some(latch) = look {
+            self.0.log.lock().unwrap().push(format!("look for {}", preset.id));
+            latch.wait();
+        }
         let absent = self.0.absent.lock().unwrap().contains_key(&preset.id);
         absent.then(|| format!("the files of {}", preset.id))
     }
@@ -1119,6 +1134,27 @@ async fn a_model_is_never_unloaded_under_a_request_that_comes_when_its_idle_time
         round(&w).await;
         assert!(w.is("a", "loaded"), "turn {turn}: a is {:?}", w.status("a"));
         drop(lease);
+    }
+}
+
+#[tokio::test]
+async fn an_unload_takes_back_a_load_that_is_about_to_begin() {
+    // With its files there, and with files that are to be fetched first.
+    for absent in [false, true] {
+        let w = world(THREE, &[10, 10]);
+        if absent {
+            w.machine.absent("a", Ok(())).open();
+        }
+        let look = w.machine.look_latch("a");
+        w.models.ask_load("a").expect("a preset");
+        w.until_logged("look for a").await;
+        w.models.ask_unload("a").expect("a preset");
+        look.open();
+        w.until("a", "unloaded").await;
+        drop(w.models.acquire("d").await.expect("d loads"));
+        assert_eq!(w.machine.log(), ["look for a", "load d"], "files absent: {absent}");
+        // A request loads it all the same.
+        assert_eq!(w.models.acquire("a").await.expect("a loads").id(), "a");
     }
 }
 

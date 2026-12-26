@@ -358,6 +358,11 @@ impl Entry {
         self.leases > 0 || self.owed > 0
     }
 
+    /// Whether its place in the line of loads is somebody's.
+    fn load_wanted(&self) -> bool {
+        self.wanted.is_some() && (self.waiters > 0 || self.asked)
+    }
+
     fn status(&self) -> (&'static str, Option<String>) {
         match self.phase {
             Phase::Loading => ("loading", None),
@@ -511,7 +516,7 @@ impl Shared {
         let mut changed = false;
         for entry in &mut state.entries {
             // A load that nobody waits for any more is not done.
-            if entry.wanted.is_some() && (ending || (entry.waiters == 0 && !entry.asked)) {
+            if entry.wanted.is_some() && (ending || !entry.load_wanted()) {
                 (entry.wanted, entry.asked, entry.blocked) = (None, false, None);
                 self.say(entry, None);
                 changed = true;
@@ -764,6 +769,10 @@ impl Shared {
         {
             let mut state = self.lock();
             let entry = &mut state.entries[index];
+            // Taken back while the loader looked: the manager takes it out of the line.
+            if !entry.load_wanted() {
+                return true;
+            }
             tracing::info!(model = %entry.preset.id, "{what} is not there yet: fetching it first");
             say!("Download  {what} is not there yet");
             entry.phase = Phase::Fetching;
@@ -823,6 +832,10 @@ impl Shared {
     async fn load_entry(&self, index: usize) {
         let (preset, site, room) = {
             let mut state = self.lock();
+            // Taken back since the manager chose it, which takes it out of the line.
+            if !state.entries[index].load_wanted() {
+                return;
+            }
             let site = self.site(&state, index);
             let room = self.shared_room(&state, Some(index));
             let entry = &mut state.entries[index];
