@@ -1045,6 +1045,57 @@ fn a_reference_names_a_schema_by_its_address_or_its_anchor() {
     }
 }
 
+/// An argument may name itself by its address, and a reference may name a `$dynamicAnchor`.
+#[test]
+fn an_argument_names_itself_by_its_address() {
+    Held {
+        parameters: json!({"properties": {"a": {
+            "$id": "T0",
+            "type": "object",
+            "properties": {"n": {"type": "array", "items": {"$ref": "T0"}}},
+            "required": ["n"],
+            "additionalProperties": false,
+        }}}),
+        key: "a",
+        are: &[r#"{"n": []}"#, r#"{"n": [{"n": []}]}"#],
+        are_not: &[r#"{"n": [1]}"#, r#"{"n": [{}]}"#],
+    }
+    .check();
+    Held {
+        parameters: json!({
+            "properties": {"a": list_of("#point")},
+            "$defs": {"p": point(json!({"$dynamicAnchor": "point"}))},
+        }),
+        key: "a",
+        are: POINTS,
+        are_not: NO_POINTS,
+    }
+    .check();
+}
+
+/// The copies of what an argument reaches are numbered. A reference that names nothing is
+/// refused, also when its name is the number of a copy.
+#[test]
+fn a_reference_that_names_nothing_is_refused() {
+    let toy = toy();
+    for name in ["0", "1", "gone"] {
+        let parameters = schema(json!({
+            "properties": {"a": {
+                "type": "object",
+                "properties": {
+                    "p": {"$ref": "#/$defs/p"},
+                    "q": {"$ref": "#/$defs/q"},
+                    "gone": {"$ref": format!("#/$defs/{name}")},
+                },
+            }},
+            "$defs": {"p": point(json!({})), "q": {"type": "integer"}},
+        }));
+        let lark = grammar_of(&parameters).expect("a grammar");
+        let error = toy.compiler.compile(Source::Lark(&lark)).unwrap_err().to_string();
+        assert!(error.contains(name), "{error}");
+    }
+}
+
 /// Inside a schema with an `$id` of its own, `#` is that schema: a definition of the same name
 /// in the tool is another one. An `$id` that is no address changes nothing.
 #[test]
