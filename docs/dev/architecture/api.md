@@ -476,6 +476,9 @@ engine's Lark syntax, after llama-server's grammar for this format
   the schema together from others). A tool name that needs an escape in a JSON string is refused.
 - A call may be followed by white space and, when several are allowed, another call; then the
   reply ends. `strict` changes nothing.
+- The engine calls itself for every schema inside another, also over a reference. So a grammar is
+  compiled on a thread of its own with the stack for 8192 schemas inside each other, and a schema
+  that may go deeper over its references is refused with a 400, as is one of a `response_format`.
 - A rule that makes no sense (`minLength` above `maxLength`; a pattern that is no regular
   expression, has an anchor away from its edges or a word boundary) refuses the request with a
   400. An unknown `format` is left out, as llama-server does.

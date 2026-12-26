@@ -286,3 +286,24 @@ fn a_multiple_the_engine_can_follow_is_held() {
     }});
     assert!(accepts_json(&toy, &apart, r#"{"a":9973,"b":9967}"#));
 }
+
+/// `count` definitions that each refer to the next one, the last to the first.
+fn circle(count: usize) -> Value {
+    let definitions: serde_json::Map<_, _> = (0..count)
+        .map(|at| {
+            let next = format!("#/$defs/a{}", (at + 1) % count);
+            (format!("a{at}"), json!({"type": "array", "items": {"$ref": next}}))
+        })
+        .collect();
+    json!({"$ref": "#/$defs/a0", "$defs": definitions})
+}
+
+/// The engine calls itself for every schema that a schema refers to. Until 2026-12-26 a circle
+/// of 400 definitions, 20 KB of a request, was more than its stack held, which ended the server.
+#[test]
+fn a_schema_deep_over_its_references_is_followed_or_refused_by_name() {
+    let toy = toy();
+    toy.grammar(Source::JsonSchema(&circle(2000).to_string()));
+    let message = refusal(&toy, &circle(20_000));
+    assert!(message.contains("schemas deep"), "{message}");
+}

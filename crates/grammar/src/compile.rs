@@ -10,6 +10,10 @@ use crate::cursor::Cursor;
 use crate::strings::Counted;
 use crate::{Error, Vocabulary, gbnf, schema};
 
+/// The stack a grammar is compiled on. The engine took up to 6 KiB for a schema inside another
+/// when it was measured (2026-12-26, llguidance 1.9.1); this is twice that for each.
+const STACK: usize = schema::MOST_LEVELS * (12 << 10);
+
 /// What a request asks the reply to look like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source<'a> {
@@ -69,6 +73,19 @@ impl Compiler {
     /// refuses what is left (a schema it cannot turn into a grammar, a
     /// grammar that is too big).
     pub fn compile(&self, source: Source<'_>) -> Result<Grammar, Error> {
+        // The engine calls itself for every schema inside another. The stack is only taken as
+        // far as it is used, and goes with the thread.
+        std::thread::scope(|scope| {
+            let compile = std::thread::Builder::new()
+                .name("grammar".into())
+                .stack_size(STACK)
+                .spawn_scoped(scope, || self.compile_here(source))
+                .map_err(|e| Error::Compile(format!("no thread to compile the grammar on: {e}")))?;
+            compile.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    }
+
+    fn compile_here(&self, source: Source<'_>) -> Result<Grammar, Error> {
         let top = match source {
             Source::Gbnf(text) => TopLevelGrammar::from_lark(gbnf::to_lark(text, &self.vocab)?),
             Source::JsonSchema(text) => TopLevelGrammar::from_json_schema(schema::prepare(text)?),
