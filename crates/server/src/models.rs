@@ -327,7 +327,8 @@ struct Entry {
     last_used: Duration,
     /// Its place in the line of loads, while someone wants it loaded.
     wanted: Option<u64>,
-    /// A load nobody waits for: at start, or asked through the endpoint.
+    /// A load nobody waits for: at start, or asked through the endpoint, also
+    /// while the model is being unloaded.
     asked: bool,
     /// What is being fetched for it.
     fetching: Option<String>,
@@ -649,6 +650,10 @@ impl Shared {
             entry.attempts += 1;
         }
         self.say(entry, None);
+        // A load asked for while the unload ran.
+        if entry.asked {
+            self.want(&mut state, index);
+        }
         drop(state);
         self.changed();
     }
@@ -1381,9 +1386,14 @@ impl Models {
         let index = shared.resolve(&state, name)?;
         let entry = &mut state.entries[index];
         entry.unload_asked = false;
-        if matches!(entry.phase, Phase::Unloaded | Phase::Fetching) {
-            entry.asked = true;
-            shared.want(&mut state, index);
+        match entry.phase {
+            Phase::Unloaded | Phase::Fetching => {
+                entry.asked = true;
+                shared.want(&mut state, index);
+            }
+            // It joins the line of loads when the unload that runs has ended.
+            Phase::Unloading => entry.asked = true,
+            Phase::Loading | Phase::Loaded => {}
         }
         drop(state);
         shared.changed();
