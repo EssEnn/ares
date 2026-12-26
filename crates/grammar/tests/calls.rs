@@ -1071,3 +1071,30 @@ fn a_reference_starts_at_the_nearest_schema_with_an_address() {
         Held { parameters, key: "a", are: POINTS, are_not: NO_POINTS }.check();
     }
 }
+
+/// A place that an argument reaches in two ways is one place: the limit on `multipleOf` counts it
+/// once.
+#[test]
+fn a_place_reached_in_two_ways_counts_once() {
+    Held {
+        parameters: json!({
+            "properties": {"a": {
+                "type": "object",
+                "properties": {
+                    "whole": {"$ref": "#/$defs/b"},
+                    "part": {"$ref": "#/$defs/b/properties/n"},
+                },
+                "additionalProperties": false,
+            }},
+            "$defs": {"b": {
+                "type": "object",
+                "properties": {"n": {"type": "integer", "multipleOf": 600_000}},
+                "additionalProperties": false,
+            }},
+        }),
+        key: "a",
+        are: &[r#"{"whole": {"n": 600000}, "part": 1200000}"#],
+        are_not: &[r#"{"part": 7}"#, r#"{"whole": {"n": 7}}"#],
+    }
+    .check();
+}

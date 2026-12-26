@@ -141,11 +141,11 @@ impl<'a> Document<'a> {
     }
 
     /// The schema of an argument as a document of its own: every place its references reach is a
-    /// definition of it, and the references name those. A reference that names nothing
+    /// definition of it, once, and the references name those. A reference that names nothing
     /// stays one that names nothing, for the engine to refuse.
     pub(crate) fn taken_out(&self, argument: Place<'a>) -> Json {
         let reached = Reached::from(argument, self);
-        let mut whole = reached.copy(argument);
+        let mut whole = reached.named(argument);
         let copies = reached.places.iter().map(|place| reached.copy(*place));
         let definitions: Vec<_> =
             copies.enumerate().map(|(number, copy)| (number.to_string(), copy)).collect();
@@ -255,13 +255,24 @@ impl<'d, 'a> Reached<'d, 'a> {
         }
     }
 
+    /// `place` where another schema holds it: its copy, or a reference to it when it is one of
+    /// the places. So nothing is written twice.
+    fn named(&self, place: Place<'a>) -> Json {
+        match (place.schema, self.numbers.get(&std::ptr::from_ref(place.schema))) {
+            (Json::Object(_), Some(number)) => {
+                Json::object([("$ref", Json::from(format!("#/$defs/{number}")))])
+            }
+            _ => self.copy(place),
+        }
+    }
+
     /// `place` with its references naming the copies.
     fn copy(&self, place: Place<'a>) -> Json {
         let members = match place.schema {
             Json::Object(members) => members,
             Json::Array(items) => {
                 return Json::Array(
-                    items.iter().map(|item| self.copy(place.inside(item))).collect(),
+                    items.iter().map(|item| self.named(place.inside(item))).collect(),
                 );
             }
             value => return value.clone(),
@@ -279,10 +290,10 @@ impl<'d, 'a> Reached<'d, 'a> {
                     Holds::Definitions(_) => continue,
                     Holds::Named(schemas) => Json::Object(
                         (schemas.iter())
-                            .map(|(name, schema)| (name.clone(), self.copy(place.inside(schema))))
+                            .map(|(name, schema)| (name.clone(), self.named(place.inside(schema))))
                             .collect(),
                     ),
-                    Holds::Schemas => self.copy(place.inside(value)),
+                    Holds::Schemas => self.named(place.inside(value)),
                 },
             };
             copy.push((key.clone(), value));
