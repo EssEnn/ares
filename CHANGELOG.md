@@ -94,6 +94,7 @@ the release's notes.
 - Without a usable GPU, Ares and `ares setup` say once what CUDA and what Vulkan lack and what to install (#559)
 - `ares setup` names every drafter it will fetch, and always shows how far a drafter's download is (#559)
 - `POST /models/load` for a model that is being unloaded loads it afterwards; the answer was success and nothing followed (#565)
+- Of a load and an unload asked for by name the later one counts at any moment, and no request loses its model to an unload that begins as it comes (#567)
 
 ### Other
 
