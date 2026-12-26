@@ -94,6 +94,7 @@ the release's notes.
 - Without a usable GPU, Ares and `ares setup` say once what CUDA and what Vulkan lack and what to install (#559)
 - `ares setup` names every drafter it will fetch, and always shows how far a drafter's download is (#559)
 - A tool's schema may refer to any place in itself, by pointer, `$id` or `$anchor`, not only to its definitions; such a request was refused with a 400 (#562)
+- A tool whose schema is a union that names itself many times no longer holds the server for minutes (#562)
 - A context of a million tokens is written with both its spaces in the recommendation of a model (#562)
 - `POST /models/load` for a model that is being unloaded loads it afterwards; the answer was success and nothing followed (#565)
 

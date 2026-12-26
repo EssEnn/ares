@@ -191,6 +191,9 @@ fn resolve<'a>(schema: Place<'a>, document: &Document<'a>, depth: u8) -> Option<
 /// `const`, `enum`, `type`, a `$ref`, the union of `anyOf` and `oneOf` and the
 /// intersection of `allOf`. A schema that says none of it allows every kind; a
 /// reference that cannot be followed allows none.
+///
+/// Each schema is worked out once for a depth: a union that names itself many
+/// times would otherwise be followed along every way through it.
 fn types<'a>(schema: Place<'a>, document: &Document<'a>, depth: u8) -> u8 {
     if !matches!(schema.schema, Json::Object(_)) {
         return ValueTypes::ALL;
@@ -198,6 +201,16 @@ fn types<'a>(schema: Place<'a>, document: &Document<'a>, depth: u8) -> u8 {
     if depth > 16 {
         return 0;
     }
+    let known = (schema.key(), depth);
+    if let Some(kinds) = document.kinds.borrow().get(&known) {
+        return *kinds;
+    }
+    let kinds = types_of_members(schema, document, depth);
+    document.kinds.borrow_mut().insert(known, kinds);
+    kinds
+}
+
+fn types_of_members<'a>(schema: Place<'a>, document: &Document<'a>, depth: u8) -> u8 {
     let members = schema.schema;
     let inside = |child: &'a Json| types(schema.inside(child), document, depth + 1);
     let mut allowed = ValueTypes::ALL;

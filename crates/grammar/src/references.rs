@@ -61,7 +61,7 @@ pub(crate) struct Place<'a> {
 }
 
 impl<'a> Place<'a> {
-    fn key(self) -> Key {
+    pub(crate) fn key(self) -> Key {
         let argument = self.argument.map_or(std::ptr::null(), std::ptr::from_ref);
         (std::ptr::from_ref(self.schema), argument)
     }
@@ -95,6 +95,8 @@ pub(crate) struct Document<'a> {
     targets: RefCell<HashMap<(Key, &'a str), Option<Place<'a>>>>,
     /// The members of the objects with many that a pointer went through.
     wide: RefCell<HashMap<*const Json, HashMap<&'a str, &'a Json>>>,
+    /// The kinds worked out so far of a place, at a depth (`crate::calls`).
+    pub(crate) kinds: RefCell<HashMap<(Key, u8), u8>>,
 }
 
 impl<'a> Document<'a> {
@@ -104,6 +106,7 @@ impl<'a> Document<'a> {
             names: OnceCell::new(),
             targets: RefCell::default(),
             wide: RefCell::default(),
+            kinds: RefCell::default(),
         }
     }
 

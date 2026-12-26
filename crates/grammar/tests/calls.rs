@@ -4,7 +4,7 @@
 mod common;
 
 use ares_api::{Interrupt, Json, Shape, Start, Structure, ToolFormat};
-use ares_grammar::calls::{CallRule, Callable};
+use ares_grammar::calls::{CallRule, Callable, ValueTypes};
 use ares_grammar::{Error, Source};
 use common::*;
 use serde_json::{Value, json};
@@ -1118,4 +1118,20 @@ fn tools_whose_arguments_refer_to_too_much_are_refused() {
     let error = grammar_of(&ring(4000)).unwrap_err().to_string();
     assert!(error.contains("16 MiB together"), "{error}");
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+/// The kinds of a union that names itself many times are worked out once for each place, not for
+/// every way through it. Before, ten names took 14 s and each more half as long again.
+#[test]
+fn a_union_of_itself_takes_no_time() {
+    let mut kinds = vec![json!({"$ref": "#/$defs/a"}); 40];
+    kinds.push(json!({"type": "integer"}));
+    let parameters = schema(json!({
+        "properties": {"a": {"$ref": "#/$defs/a"}},
+        "$defs": {"a": {"anyOf": kinds}},
+    }));
+    let started = std::time::Instant::now();
+    let kinds = ValueTypes::of(Some(&parameters), "a");
+    assert!(kinds.allows(&Json::Int(1)) && !kinds.has_string());
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }
