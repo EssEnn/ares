@@ -1173,30 +1173,24 @@ fn an_argument_keeps_its_dialect() {
     for parameters in cases {
         Held { parameters, key: "a", are: POINTS, are_not: NO_POINTS }.check();
     }
-    // `prefixItems` came with 2020-12: it says nothing in an older one.
-    let tuple = |dialect: &str| {
-        json!({"properties": {"a": {
-            "$schema": dialect,
-            "type": "array",
-            "prefixItems": [{"$ref": "#/$defs/n"}],
-            "items": {"$ref": "#/$defs/n"},
-        }}, "$defs": {"n": {"type": ["integer", "null"]}}})
-    };
-    Held {
-        parameters: tuple("http://json-schema.org/draft-07/schema#"),
-        key: "a",
-        are: &["[1, null]"],
-        are_not: &[r#"["x"]"#],
+    // `prefixItems` came with 2020-12: it says nothing in an older dialect. One that nobody knows
+    // is the newest one.
+    let (tuples, lists): (&[&str], &[&str]) = (&["[1, true]", "[1]"], &["[true, false]", "[true]"]);
+    for (dialect, are, are_not) in [
+        ("http://json-schema.org/draft-07/schema#", lists, tuples),
+        ("https://example.org/dialect", tuples, lists),
+    ] {
+        let parameters = json!({
+            "properties": {"a": {
+                "$schema": dialect,
+                "type": "array",
+                "prefixItems": [{"$ref": "#/$defs/first"}],
+                "items": {"$ref": "#/$defs/rest"},
+            }},
+            "$defs": {"first": {"type": "integer"}, "rest": {"type": "boolean"}},
+        });
+        Held { parameters, key: "a", are, are_not }.check();
     }
-    .check();
-    // A dialect that nobody knows is the newest one.
-    Held {
-        parameters: tuple("https://example.org/dialect"),
-        key: "a",
-        are: &["[1, null]"],
-        are_not: &[r#"["x"]"#],
-    }
-    .check();
 }
 
 /// What a schema says to its readers alone is not copied, so long descriptions do not fill the
