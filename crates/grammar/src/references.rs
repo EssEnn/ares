@@ -245,41 +245,6 @@ impl<'a> Names<'a> {
     }
 }
 
-/// The most schemas inside each other that the engine may have to go down through for the schema
-/// `root`, with every schema that it reaches over a reference counted once.
-pub(crate) fn levels(root: &Json) -> usize {
-    let document = Document::new(root);
-    let reached = Reached::from(document.root, &document, &mut Room(usize::MAX));
-    let places = reached.map(|reached| reached.places).unwrap_or_default();
-    let mut known = HashMap::new();
-    let schemas = std::iter::once(root).chain(places.iter().map(|place| place.schema));
-    schemas.map(|schema| depth(schema, &mut known)).sum()
-}
-
-/// How many schemas inside each other `schema` holds, itself among them.
-fn depth(schema: &Json, known: &mut HashMap<*const Json, usize>) -> usize {
-    let members = match schema {
-        Json::Object(members) => members,
-        Json::Array(items) => {
-            return items.iter().map(|item| depth(item, known)).max().unwrap_or(0);
-        }
-        _ => return 0,
-    };
-    if let Some(depth) = known.get(&std::ptr::from_ref(schema)) {
-        return *depth;
-    }
-    let inside = members.iter().map(|(key, value)| match holds(key, value) {
-        Holds::Values | Holds::Definitions(_) => 0,
-        Holds::Named(schemas) => {
-            schemas.iter().map(|(_, schema)| depth(schema, known)).max().unwrap_or(0)
-        }
-        Holds::Schemas => depth(value, known),
-    });
-    let depth = 1 + inside.max().unwrap_or(0);
-    known.insert(schema, depth);
-    depth
-}
-
 /// The places that an argument reaches.
 struct Reached<'d, 'a> {
     document: &'d Document<'a>,

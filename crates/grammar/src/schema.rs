@@ -2,12 +2,7 @@
 
 use ares_api::Json;
 
-use crate::{Error, numbers, references};
-
-/// The most schemas inside each other that the engine may have to go down through, over every
-/// reference: it calls itself for each. The stack of a compile has room for that many
-/// (`crate::compile`).
-pub(crate) const MOST_LEVELS: usize = 8192;
+use crate::{Error, numbers};
 
 /// The schema the engine compiles for the schema in `text`.
 ///
@@ -25,18 +20,11 @@ pub(crate) fn prepare(text: &str) -> Result<serde_json::Value, Error> {
 }
 
 /// `schema` with the options every schema of a request is compiled with, and
-/// with numbers and references the engine can hold.
+/// with numbers the engine can hold.
 pub(crate) fn with_options(mut schema: Json) -> Result<Json, Error> {
     match &schema {
         Json::Object(_) => {
             numbers::screen(&mut schema)?;
-            let levels = references::levels(&schema);
-            if levels > MOST_LEVELS {
-                return Err(Error::Schema(format!(
-                    "the JSON schema goes {levels} schemas deep over its references: a grammar can \
-                     follow at most {MOST_LEVELS}"
-                )));
-            }
             if schema.get("x-guidance").is_none() {
                 let options = Json::object([
                     ("lenient", Json::Bool(true)),

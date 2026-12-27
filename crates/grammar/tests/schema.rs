@@ -287,23 +287,48 @@ fn a_multiple_the_engine_can_follow_is_held() {
     assert!(accepts_json(&toy, &apart, r#"{"a":9973,"b":9967}"#));
 }
 
-/// `count` definitions that each refer to the next one, the last to the first.
-fn circle(count: usize) -> Value {
+/// `count` definitions that each hold what `item` makes of the name of the next one, the last of
+/// the name of the first.
+fn circle(count: usize, item: impl Fn(String) -> Value) -> Value {
     let definitions: serde_json::Map<_, _> = (0..count)
-        .map(|at| {
-            let next = format!("#/$defs/a{}", (at + 1) % count);
-            (format!("a{at}"), json!({"type": "array", "items": {"$ref": next}}))
-        })
+        .map(|at| (format!("a{at}!!!"), item(format!("a{}", (at + 1) % count))))
         .collect();
-    json!({"$ref": "#/$defs/a0", "$defs": definitions})
+    json!({"$ref": "#/$defs/a0!!!", "$defs": definitions})
 }
 
-/// The engine calls itself for every schema that a schema refers to. Until 2026-12-26 a circle
-/// of 400 definitions, 20 KB of a request, was more than its stack held, which ended the server.
+/// A list of what `reference` names.
+fn list_of(reference: String) -> Value {
+    json!({"type": "array", "items": {"$ref": reference}})
+}
+
+/// The engine calls itself for every schema that a schema refers to, and once more for every
+/// other spelling of a reference. Until 2026-12-26 a circle of 400 definitions, 20 KB of a
+/// request, was more than its stack held, which ended the server.
 #[test]
-fn a_schema_deep_over_its_references_is_followed_or_refused_by_name() {
+fn a_schema_deep_over_its_references_is_followed_or_refused() {
     let toy = toy();
-    toy.grammar(Source::JsonSchema(&circle(2000).to_string()));
-    let message = refusal(&toy, &circle(20_000));
-    assert!(message.contains("schemas deep"), "{message}");
+    for count in [2000, 12_000] {
+        let schema = circle(count, |next| list_of(format!("#/$defs/{next}!!!")));
+        assert!(accepts_json(&toy, &schema, "[[[]]]"), "{count}");
+        assert!(!accepts_json(&toy, &schema, "[[1]]"), "{count}");
+    }
+    let spellings = ["!!!", "%21!!", "!%21!", "!!%21", "%21%21!", "%21!%21", "!%21%21"];
+    let every_spelling = |next: String| {
+        let named = spellings.map(|end| json!({"$ref": format!("#/$defs/{next}{end}")}));
+        json!({"anyOf": named})
+    };
+    for schema in [
+        circle(20_000, |next| list_of(format!("#/$defs/{next}!!!"))),
+        circle(20_000, |next| list_of(format!("json-schema:///#/$defs/{next}!!!"))),
+        circle(20_000, |next| list_of(format!("/#/$defs/{next}!!!"))),
+        circle(3500, every_spelling),
+        // The least that the engine counts for each schema inside another.
+        circle(60_000, |next| json!({"const": null, "$ref": format!("#/$defs/{next}!!!")})),
+    ] {
+        let refused = toy.compiler.compile(Source::JsonSchema(&schema.to_string()));
+        let Err(Error::Compile(message)) = refused else {
+            panic!("{:.80} is refused", schema.to_string())
+        };
+        assert!(message.contains("too large"), "{message}");
+    }
 }

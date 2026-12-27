@@ -10,9 +10,15 @@ use crate::cursor::Cursor;
 use crate::strings::Counted;
 use crate::{Error, Vocabulary, gbnf, schema};
 
-/// The stack a grammar is compiled on. The engine took up to 6 KiB for a schema inside another
-/// when it was measured (2026-12-26, llguidance 1.9.1); this is twice that for each.
-const STACK: usize = schema::MOST_LEVELS * (12 << 10);
+/// The most schemas the engine compiles for one JSON schema before it refuses it as too large
+/// (`max_size` in llguidance 1.9.1). It calls itself for a schema inside another and for the one
+/// that a reference names, so this is also the most of them inside each other.
+const MOST_SCHEMAS: usize = 50_000;
+
+/// The stack a grammar is compiled on: the engine's own limit refuses a schema before it is full.
+/// For each schema it counts, the engine took up to 5.0 KiB in a build for development and 4.1 in
+/// one for release, over 24 shapes of schemas (2026-12-27).
+const STACK: usize = MOST_SCHEMAS * (12 << 10);
 
 /// What a request asks the reply to look like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
