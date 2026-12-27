@@ -484,6 +484,9 @@ engine's Lark syntax, after llama-server's grammar for this format
 - The engine numbers the symbols of a grammar with 16 bits and panics when they are too many, which
   ends a server built for release. So Ares builds the grammar first, counts them as the engine
   will, and refuses a grammar of 65 525 or more with a 400. This holds for a grammar of any kind.
+- For a GBNF grammar the engine calls itself for the rule that a rule names and for a group inside
+  another, and has no limit of its own. Ares refuses more than 100 000 of them together (each rule
+  counts one, and the groups inside each other in it).
 - A rule that makes no sense (`minLength` above `maxLength`; a pattern that is no regular
   expression, has an anchor away from its edges or a word boundary) refuses the request with a
   400. An unknown `format` is left out, as llama-server does.
