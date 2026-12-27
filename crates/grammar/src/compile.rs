@@ -1,6 +1,6 @@
 //! Turning a grammar of any kind into something that can be stepped through.
 
-use llguidance::api::TopLevelGrammar;
+use llguidance::api::{GrammarInit, TopLevelGrammar};
 use llguidance::{Matcher, ParserFactory};
 use toktrie::InferenceCapabilities;
 
@@ -19,6 +19,11 @@ const MOST_SCHEMAS: usize = 50_000;
 /// For each schema it counts, the engine took up to 5.0 KiB in a build for development and 4.1 in
 /// one for release, over 24 shapes of schemas (2026-12-27).
 const STACK: usize = MOST_SCHEMAS * (12 << 10);
+
+/// The symbols of a grammar that are too many for the engine: it numbers them with 16 bits, and
+/// panics at this many (`CGrammar::from_grammar` in llguidance 1.9.1), which ends a server built
+/// for release.
+const TOO_MANY_SYMBOLS: usize = u16::MAX as usize - 10;
 
 /// What a request asks the reply to look like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,16 +94,17 @@ impl Compiler {
             Source::JsonSchema(text) => TopLevelGrammar::from_json_schema(schema::prepare(text)?),
             Source::Lark(text) => TopLevelGrammar::from_lark(text.to_owned()),
         };
-        let matcher = Matcher::new(self.factory.create_parser(top));
-        let mut grammar = Grammar { matcher, relaxed: None, vocab: self.vocab.clone() };
-        // The engine builds parts of a grammar on first use; a grammar it
-        // cannot build is found here and not in the middle of a reply.
-        grammar.start().mask().map_err(|e| {
+        let refused = |e: String| {
             Error::Compile(match source {
                 Source::JsonSchema(_) => format!("the JSON schema cannot be used: {e}"),
                 _ => format!("the grammar cannot be used: {e}"),
             })
-        })?;
+        };
+        let matcher = self.matcher(top).map_err(refused)?;
+        let mut grammar = Grammar { matcher, relaxed: None, vocab: self.vocab.clone() };
+        // The engine builds parts of a grammar on first use; a grammar it
+        // cannot build is found here and not in the middle of a reply.
+        grammar.start().mask().map_err(|e| refused(e.to_string()))?;
         // The same grammar without the upper bounds of its long strings, for
         // the cursor to take its masks from where no bound can matter (see
         // `Cursor`). A string with a bound of a few tokens keeps it. One the
@@ -106,15 +112,34 @@ impl Compiler {
         // only slower.
         if let Source::Lark(text) = source
             && let Some((text, counted)) = crate::strings::unbounded(text, 2 * self.vocab.longest())
+            && let Ok(matcher) = self.matcher(TopLevelGrammar::from_lark(text))
         {
-            let matcher =
-                Matcher::new(self.factory.create_parser(TopLevelGrammar::from_lark(text)));
             let mut twin = Grammar { matcher, relaxed: None, vocab: self.vocab.clone() };
             if twin.start().mask().is_ok() {
                 grammar.relaxed = Some((twin.matcher, counted.into()));
             }
         }
         Ok(grammar)
+    }
+
+    /// The engine's parser for `top`, or why there is none.
+    fn matcher(&self, top: TopLevelGrammar) -> Result<Matcher, String> {
+        let (grammar, lexemes) = GrammarInit::Serialized(top)
+            .to_internal(Some(self.factory.tok_env().clone()), self.factory.limits().clone())
+            .map_err(|e| e.to_string())?;
+        // The engine counts after it has made the grammar smaller. That takes time, and never adds
+        // more than a few symbols, so only a large grammar is made smaller here to be counted.
+        if grammar.num_symbols() >= TOO_MANY_SYMBOLS / 2 {
+            let symbols = grammar.optimize().num_symbols();
+            if symbols >= TOO_MANY_SYMBOLS {
+                return Err(format!(
+                    "it is too large: it takes {symbols} symbols, and the grammar engine serves \
+                     fewer than {TOO_MANY_SYMBOLS}"
+                ));
+            }
+        }
+        let init = GrammarInit::Internal(grammar, lexemes);
+        Ok(Matcher::new(self.factory.create_parser_from_init_default(init)))
     }
 }
 

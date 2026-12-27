@@ -481,6 +481,9 @@ engine's Lark syntax, after llama-server's grammar for this format
   schema after 50 000 of them ("schema too large", a 400). So a grammar is compiled on a thread of
   its own with a stack for that many (600 MiB, taken only as far as it is used: about 250 MB at
   the very most). The same holds for the schema of a `response_format`.
+- The engine numbers the symbols of a grammar with 16 bits and panics when they are too many, which
+  ends a server built for release. So Ares builds the grammar first, counts them as the engine
+  will, and refuses a grammar of 65 525 or more with a 400. This holds for a grammar of any kind.
 - A rule that makes no sense (`minLength` above `maxLength`; a pattern that is no regular
   expression, has an anchor away from its edges or a word boundary) refuses the request with a
   400. An unknown `format` is left out, as llama-server does.

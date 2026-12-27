@@ -332,3 +332,44 @@ fn a_schema_deep_over_its_references_is_followed_or_refused() {
         assert!(message.contains("too large"), "{message}");
     }
 }
+
+/// The engine numbers the symbols of a grammar with 16 bits and panics when they are too many,
+/// which ends a server built for release. In a test it catches that itself, so it is the message
+/// that says who refused the grammar. Until 2026-12-27 these were 540 KB of a request.
+#[test]
+fn a_grammar_of_more_symbols_than_the_engine_can_number_is_refused_by_name() {
+    let toy = toy();
+    let chain = |count: usize| {
+        let definitions: serde_json::Map<_, _> = (0..count)
+            .map(|at| {
+                let next = format!("#/$defs/a{}", (at + 1) % count);
+                let object = json!({"type": "object", "properties": {"a": {"$ref": next}}});
+                (format!("a{at}"), object)
+            })
+            .collect();
+        json!({"$ref": "#/$defs/a0", "$defs": definitions}).to_string()
+    };
+    let rules = |count: usize| {
+        let mut text = String::from("root ::= a0\n");
+        for at in 0..count {
+            text.push_str(&format!("a{at} ::= \"a\" a{} | \"z\"\n", (at + 1) % count));
+        }
+        text
+    };
+    let choice = (0..70_000).map(|at| format!("\"q{at}\"")).collect::<Vec<_>>().join(" | ");
+    let (many_schemas, many_rules) = (chain(8000), rules(40_000));
+    let choices = format!("start: {choice}\n");
+    for source in
+        [Source::JsonSchema(&many_schemas), Source::Gbnf(&many_rules), Source::Lark(&choices)]
+    {
+        let refused = toy.compiler.compile(source);
+        let Err(Error::Compile(message)) = refused else { panic!("{refused:?}") };
+        assert!(message.contains("symbols"), "{message:.300}");
+        assert!(!message.contains("panic"), "{message:.300}");
+    }
+    let mut most = toy.grammar(Source::JsonSchema(&chain(6000)));
+    assert!(accepts(&toy, &mut most, r#"{"a":{"a":{}}}"#));
+    assert!(!accepts(&toy, &mut most, r#"{"a":1}"#));
+    let mut most = toy.grammar(Source::Gbnf(&rules(20_000)));
+    assert!(accepts(&toy, &mut most, "aaaz") && !accepts(&toy, &mut most, "aaa"));
+}
