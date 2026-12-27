@@ -1139,6 +1139,61 @@ fn a_reference_may_write_out_the_address_of_the_document() {
     .check();
 }
 
+/// An argument may be written in an older dialect than the tool. Draft 4 calls the address `id`.
+#[test]
+fn an_argument_keeps_its_dialect() {
+    let draft_4 = "http://json-schema.org/draft-04/schema#";
+    let named = |id: &str| json!({"p": point(json!({"id": id}))});
+    let mut cases = Vec::new();
+    for (id, reference) in [
+        ("point", "point"),
+        ("#point", "#point"),
+        ("https://example.org/point", "https://example.org/point"),
+    ] {
+        let mut argument = list_of(reference);
+        argument["$schema"] = json!(draft_4);
+        argument["definitions"] = named(id);
+        cases.push(json!({"properties": {"a": argument}}));
+        cases.push(json!({
+            "$schema": draft_4,
+            "properties": {"a": list_of(reference)},
+            "definitions": named(id),
+        }));
+    }
+    let mut own = list_of("#/definitions/p");
+    own["$schema"] = json!(draft_4);
+    own["id"] = json!("https://example.org/a");
+    own["definitions"] = named("point");
+    cases.push(json!({"properties": {"a": own}, "definitions": {"p": {"type": "string"}}}));
+    for parameters in cases {
+        Held { parameters, key: "a", are: POINTS, are_not: NO_POINTS }.check();
+    }
+    // `prefixItems` came with 2020-12: it says nothing in an older one.
+    let tuple = |dialect: &str| {
+        json!({"properties": {"a": {
+            "$schema": dialect,
+            "type": "array",
+            "prefixItems": [{"$ref": "#/$defs/n"}],
+            "items": {"$ref": "#/$defs/n"},
+        }}, "$defs": {"n": {"type": ["integer", "null"]}}})
+    };
+    Held {
+        parameters: tuple("http://json-schema.org/draft-07/schema#"),
+        key: "a",
+        are: &["[1, null]"],
+        are_not: &[r#"["x"]"#],
+    }
+    .check();
+    // A dialect that nobody knows is the newest one.
+    Held {
+        parameters: tuple("https://example.org/dialect"),
+        key: "a",
+        are: &["[1, null]"],
+        are_not: &[r#"["x"]"#],
+    }
+    .check();
+}
+
 /// Inside a schema with an `$id` of its own, `#` is that schema: a definition of the same name
 /// in the tool is another one. An `$id` that is no address changes nothing.
 #[test]

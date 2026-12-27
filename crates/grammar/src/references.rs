@@ -61,6 +61,8 @@ pub(crate) struct Place<'a> {
     /// The argument it stands in. An argument may have been a document of its own before it was
     /// put into the tool's schema, so a pointer that names nothing else is looked for there.
     argument: Option<&'a Json>,
+    /// Whether it is written in draft 4, which calls the address `id`.
+    draft_4: bool,
 }
 
 impl<'a> Place<'a> {
@@ -71,8 +73,9 @@ impl<'a> Place<'a> {
 
     /// `schema`, which stands inside this place.
     pub(crate) fn inside(self, schema: &'a Json) -> Self {
-        let base = if address(schema).is_some() { schema } else { self.base };
-        Self { schema, base, ..self }
+        let draft_4 = dialect(schema).map_or(self.draft_4, |dialect| dialect == Dialect::Draft4);
+        let base = if address(schema, draft_4).is_some() { schema } else { self.base };
+        Self { schema, base, draft_4, ..self }
     }
 
     /// `schema`, an argument, which stands inside this place.
@@ -106,7 +109,12 @@ pub(crate) struct Document<'a> {
 impl<'a> Document<'a> {
     pub(crate) fn new(root: &'a Json) -> Self {
         Self {
-            root: Place { schema: root, base: root, argument: None },
+            root: Place {
+                schema: root,
+                base: root,
+                argument: None,
+                draft_4: dialect(root) == Some(Dialect::Draft4),
+            },
             names: OnceCell::new(),
             targets: RefCell::default(),
             wide: RefCell::default(),
@@ -240,7 +248,7 @@ impl<'a> Names<'a> {
     /// The names in `place` and in every schema inside it. `around` is the nearest schema around
     /// it that has an address.
     fn collect(&mut self, place: Place<'a>, around: &'a Json) {
-        if let Some(address) = address(place.schema)
+        if let Some(address) = address(place.schema, place.draft_4)
             && let Some(around) = self.of.get(&std::ptr::from_ref(around))
             && let Ok(whole) = uri::resolve_against(&around.borrow(), address)
         {
@@ -249,7 +257,8 @@ impl<'a> Names<'a> {
         }
         let name = |key: &str| place.schema.get(key).and_then(Json::as_str);
         // An anchor was written as an address of its own up to draft 7.
-        let old = name("$id").and_then(|id| id.strip_prefix('#'));
+        let old =
+            name(if place.draft_4 { "id" } else { "$id" }).and_then(|id| id.strip_prefix('#'));
         for anchor in [name("$anchor"), name("$dynamicAnchor"), old].into_iter().flatten() {
             self.anchors.entry((std::ptr::from_ref(place.base), anchor)).or_insert(place);
         }
@@ -371,7 +380,9 @@ impl<'d, 'a> Reached<'d, 'a> {
             let value = match (key.as_str(), value) {
                 // The references in a copy name the copies, from the whole document on. So it has
                 // no address, and no other name, which a reference to nothing could find.
-                ("$id" | "$schema" | "$anchor" | "$dynamicAnchor", Json::String(_)) => continue,
+                ("$id" | "id" | "$anchor" | "$dynamicAnchor", Json::String(_)) => continue,
+                ("$schema", _) if dialect(place.schema).is_none() => continue,
+                ("$schema", _) => value.clone(),
                 ("$ref", Json::String(reference)) => Json::from(self.renamed(reference, place)),
                 _ => match holds(key, value) {
                     Holds::Values => value.clone(),
@@ -423,9 +434,30 @@ fn holds<'a>(key: &str, value: &'a Json) -> Holds<'a> {
     }
 }
 
+/// A dialect that the engine knows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    Draft4,
+    Newer,
+}
+
+/// The dialect that `schema` names, if the engine knows it. It reads a schema that names another
+/// as one of the newest.
+fn dialect(schema: &Json) -> Option<Dialect> {
+    match schema.get("$schema")?.as_str()?.trim_end_matches('#') {
+        "http://json-schema.org/draft-04/schema" => Some(Dialect::Draft4),
+        "http://json-schema.org/draft-06/schema"
+        | "http://json-schema.org/draft-07/schema"
+        | "https://json-schema.org/draft/2019-09/schema"
+        | "https://json-schema.org/draft/2020-12/schema" => Some(Dialect::Newer),
+        _ => None,
+    }
+}
+
 /// The address a schema gives itself. One that cannot be read is none.
-fn address(schema: &Json) -> Option<&str> {
-    let address = schema.get("$id")?.as_str()?.trim_end_matches('#');
+fn address(schema: &Json, draft_4: bool) -> Option<&str> {
+    let id = schema.get(if draft_4 { "id" } else { "$id" })?;
+    let address = id.as_str()?.trim_end_matches('#');
     let is = !address.is_empty() && !address.starts_with('#') && UriRef::parse(address).is_ok();
     is.then_some(address)
 }
