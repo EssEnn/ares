@@ -77,18 +77,10 @@ impl Compiler {
     /// [`Error::Gbnf`] for a grammar that does not parse, [`Error::Schema`]
     /// for a schema that is not JSON, and [`Error::Compile`] when the engine
     /// refuses what is left (a schema it cannot turn into a grammar, a
-    /// grammar that is too big).
+    /// grammar that is too big). [`Error::Machine`] when the thread it is
+    /// compiled on cannot be started.
     pub fn compile(&self, source: Source<'_>) -> Result<Grammar, Error> {
-        // The engine calls itself for every schema inside another. The stack is only taken as
-        // far as it is used, and goes with the thread.
-        std::thread::scope(|scope| {
-            let compile = std::thread::Builder::new()
-                .name("grammar".into())
-                .stack_size(STACK)
-                .spawn_scoped(scope, || self.compile_here(source))
-                .map_err(|e| Error::Compile(format!("no thread to compile the grammar on: {e}")))?;
-            compile.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        })
+        on_a_stack(STACK, || self.compile_here(source))
     }
 
     fn compile_here(&self, source: Source<'_>) -> Result<Grammar, Error> {
@@ -126,6 +118,21 @@ impl Compiler {
     }
 }
 
+/// Does `work` on a thread of its own with a stack of `bytes`. The stack is only taken as far as
+/// it is used, and goes with the thread.
+fn on_a_stack<T: Send>(
+    bytes: usize,
+    work: impl FnOnce() -> Result<T, Error> + Send,
+) -> Result<T, Error> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().name("grammar".into()).stack_size(bytes);
+        let thread = thread.spawn_scoped(scope, work).map_err(|e| {
+            Error::Machine(format!("the thread to compile the grammar on cannot be started: {e}"))
+        })?;
+        thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// A compiled grammar. It holds no position: [`Grammar::start`] makes the
 /// [`Cursor`] one reply walks through it with.
 #[derive(Clone)]
@@ -154,5 +161,17 @@ impl Grammar {
     /// what a cursor's masks are measured and tested against.
     pub fn start_exact(&mut self) -> Cursor {
         Cursor::new(self.matcher.clone(), None, self.vocab.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_that_cannot_be_started_is_no_fault_of_the_grammar() {
+        assert_eq!(on_a_stack(1 << 20, || Ok(7)), Ok(7));
+        let error = on_a_stack(1 << 60, || Ok(7)).unwrap_err();
+        assert!(matches!(error, Error::Machine(_)), "{error:?}");
     }
 }
