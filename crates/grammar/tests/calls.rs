@@ -1319,3 +1319,31 @@ fn a_union_of_itself_takes_no_time() {
     assert!(kinds.allows(&Json::Int(1)) && !kinds.has_string());
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }
+
+/// The engine tells at most 256 kinds of white space apart and panics at one more, which ends a
+/// server built for release.
+#[test]
+fn schemas_with_too_many_options_of_their_own_are_refused_by_name() {
+    let toy = toy();
+    let own = |at: usize| json!({"whitespace_pattern": format!("[ ]{{0,{}}}", at + 1)});
+    let lark = |count: usize, format: &ToolFormat| {
+        // As many arguments of one tool, or as many tools.
+        let arguments: serde_json::Map<_, _> = (0..count)
+            .map(|at| (format!("a{at}"), json!({"type": "array", "x-guidance": own(at)})))
+            .collect();
+        let one = [schema(json!({"type": "object", "properties": arguments}))];
+        let many: Vec<Json> =
+            (0..count).map(|at| schema(json!({"type": "object", "x-guidance": own(at)}))).collect();
+        let schemas = if format.json_arguments() { &many[..] } else { &one[..] };
+        let names: Vec<String> = (0..schemas.len()).map(|at| format!("f{at}")).collect();
+        let tools: Vec<_> = (names.iter().zip(schemas))
+            .map(|(name, schema)| Callable { name, parameters: Some(schema) })
+            .collect();
+        CallRule { format, tools: &tools, parallel: false, triggered: false }.lark()
+    };
+    for format in [format(), json_format()] {
+        let error = lark(300, &format).expect_err("the engine would panic");
+        assert!(matches!(&error, Error::Schema(m) if m.contains("x-guidance")), "{error:?}");
+        toy.grammar(Source::Lark(&lark(100, &format).unwrap()));
+    }
+}

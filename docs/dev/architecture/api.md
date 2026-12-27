@@ -487,6 +487,9 @@ engine's Lark syntax, after llama-server's grammar for this format
 - For a GBNF grammar the engine calls itself for the rule that a rule names and for a group inside
   another, and has no limit of its own. Ares refuses more than 100 000 of them together (each rule
   counts one, and the groups inside each other in it).
+- The schema of a tool or an argument may set the engine's own options (`x-guidance`). The engine
+  tells 256 kinds of white space apart and panics at one more, so the tools of one request may have
+  200 different `x-guidance` options; more are refused with a 400.
 - A rule that makes no sense (`minLength` above `maxLength`; a pattern that is no regular
   expression, has an anchor away from its edges or a word boundary) refuses the request with a
   400. An unknown `format` is left out, as llama-server does.

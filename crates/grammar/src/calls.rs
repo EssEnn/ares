@@ -294,7 +294,7 @@ impl CallRule<'_> {
                 )));
             }
             let body = if format.json_arguments() {
-                rules.push(format!("a{index}: %json {}", arguments_schema(tool)?));
+                rules.push(format!("a{index}: %json {}", arguments_schema(tool, &mut room)?));
                 format!("a{index} ")
             } else {
                 self.body(index, tool, &mut rules, &mut uses_text, &mut room)?
@@ -429,7 +429,7 @@ impl CallRule<'_> {
 /// The schema of the arguments of a tool as one JSON object, as the engine
 /// reads it inside a grammar: an object whose properties are the tool's, with
 /// no other unless the schema allows them.
-fn arguments_schema(tool: &Callable<'_>) -> Result<String, Error> {
+fn arguments_schema(tool: &Callable<'_>, room: &mut Room) -> Result<String, Error> {
     let mut schema = match tool.parameters {
         Some(parameters @ Json::Object(_)) => parameters.clone(),
         _ => Json::Object(Vec::new()),
@@ -443,6 +443,7 @@ fn arguments_schema(tool: &Callable<'_>) -> Result<String, Error> {
     if !composed.iter().any(|member| schema.get(member).is_some()) {
         schema.insert("additionalProperties", Json::Bool(false));
     }
+    room.note_options(&schema)?;
     Ok(serde_json::to_string(&with_options(schema)?).expect("a JSON value is JSON"))
 }
 
@@ -458,6 +459,7 @@ fn embedded<'a>(
         Json::Bool(true) => Json::Object(Vec::new()),
         _ => document.taken_out(schema, room)?,
     };
+    room.note_options(&schema)?;
     Ok(serde_json::to_string(&with_options(schema)?).expect("a JSON value is JSON"))
 }
 

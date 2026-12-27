@@ -28,16 +28,38 @@ const DOCUMENT: &str = "json-schema:///";
 /// Objects of up to this many members are looked through for a name; larger ones get an index.
 const SCANNED: usize = 16;
 
-/// What is left of [`MOST_BYTES`] for the tools of one request.
-pub(crate) struct Room(usize);
+/// The most different `x-guidance` options, the engine's own keyword, in the tools of one
+/// request. The engine sets the white space of a schema by them. It tells 256 kinds of white space
+/// apart and panics at one more, and some are taken by the grammar around the schemas.
+const MOST_OPTIONS: usize = 200;
+
+/// What is left of [`MOST_BYTES`] for the tools of one request, and the options they have.
+pub(crate) struct Room {
+    bytes: usize,
+    options: HashSet<String>,
+}
 
 impl Room {
     pub(crate) fn new() -> Self {
-        Self(MOST_BYTES)
+        Self { bytes: MOST_BYTES, options: HashSet::new() }
+    }
+
+    /// Counts the `x-guidance` options of a schema that is compiled on its own.
+    pub(crate) fn note_options(&mut self, schema: &Json) -> Result<(), Error> {
+        if let Some(options) = schema.get("x-guidance") {
+            self.options.insert(serde_json::to_string(options).expect("a JSON value is JSON"));
+        }
+        if self.options.len() > MOST_OPTIONS {
+            return Err(Error::Schema(format!(
+                "the schemas of the tools have more than {MOST_OPTIONS} different `x-guidance` \
+                 options"
+            )));
+        }
+        Ok(())
     }
 
     fn take(&mut self, bytes: usize) -> Result<(), Error> {
-        self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
+        self.bytes = self.bytes.checked_sub(bytes).ok_or_else(|| {
             Error::Schema(format!(
                 "the arguments of the tools refer to so many schemas that they take more than \
                  {} MiB together",
