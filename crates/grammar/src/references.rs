@@ -269,7 +269,7 @@ impl<'a> Names<'a> {
             Json::Object(members) => {
                 for (key, value) in members {
                     match holds(key, value) {
-                        Holds::Values => {}
+                        Holds::Values | Holds::Notes => {}
                         Holds::Named(schemas) | Holds::Definitions(schemas) => {
                             for (_, schema) in schemas {
                                 self.collect(place.inside(schema), place.base);
@@ -324,6 +324,9 @@ impl<'d, 'a> Reached<'d, 'a> {
         }
         room.take(2)?;
         for (key, value) in members {
+            if matches!(holds(key, value), Holds::Notes) {
+                continue;
+            }
             room.take(key.len() + 4)?;
             match (key.as_str(), value) {
                 ("$ref", Json::String(reference)) => {
@@ -339,7 +342,7 @@ impl<'d, 'a> Reached<'d, 'a> {
                 }
                 _ => match holds(key, value) {
                     Holds::Values => room.take(bytes(value))?,
-                    Holds::Definitions(_) => {}
+                    Holds::Definitions(_) | Holds::Notes => {}
                     Holds::Named(schemas) => {
                         for (name, schema) in schemas {
                             room.take(name.len() + 4)?;
@@ -387,7 +390,7 @@ impl<'d, 'a> Reached<'d, 'a> {
                 _ => match holds(key, value) {
                     Holds::Values => value.clone(),
                     // No reference names these any more.
-                    Holds::Definitions(_) => continue,
+                    Holds::Definitions(_) | Holds::Notes => continue,
                     Holds::Named(schemas) => Json::Object(
                         (schemas.iter())
                             .map(|(name, schema)| (name.clone(), self.named(place.inside(schema))))
@@ -421,11 +424,16 @@ enum Holds<'a> {
     Definitions(&'a [(String, Json)]),
     /// Values, which hold no schemas.
     Values,
+    /// What is said to readers alone: the grammar is the same without it.
+    Notes,
 }
 
 fn holds<'a>(key: &str, value: &'a Json) -> Holds<'a> {
     match (key, value) {
-        ("const" | "enum" | "default" | "examples" | "example", _) => Holds::Values,
+        ("const" | "enum", _) => Holds::Values,
+        ("title" | "description" | "$comment" | "default" | "examples" | "example", _) => {
+            Holds::Notes
+        }
         ("properties" | "patternProperties" | "dependentSchemas", Json::Object(schemas)) => {
             Holds::Named(schemas)
         }

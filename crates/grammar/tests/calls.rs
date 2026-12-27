@@ -1194,6 +1194,36 @@ fn an_argument_keeps_its_dialect() {
     .check();
 }
 
+/// What a schema says to its readers alone is not copied, so long descriptions do not fill the
+/// room of the tools.
+#[test]
+fn descriptions_are_not_copied() {
+    let words = "x".repeat(30_000);
+    let told = |more: Value| {
+        let mut told = point(json!({
+            "title": words, "description": words, "$comment": words, "examples": [words],
+            "default": {"x": words},
+        }));
+        told["properties"]["description"] = json!({"type": "integer"});
+        told.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        told
+    };
+    let mut properties = serde_json::Map::new();
+    for at in 0..600 {
+        properties.insert(format!("a{at}"), list_of("#/$defs/p"));
+    }
+    let parameters = json!({"properties": properties, "$defs": {"p": told(json!({}))}});
+    let lark = grammar_of(&schema(parameters)).expect("a grammar");
+    assert!(lark.len() < 600 * 1000, "{}", lark.len());
+    Held {
+        parameters: json!({"properties": {"a": list_of("#/$defs/p")}, "$defs": {"p": told(json!({}))}}),
+        key: "a",
+        are: &[r#"[{"x": 1, "description": 2}]"#],
+        are_not: &[r#"[{"x": 1, "description": "y"}]"#, r#"[{"description": 2}]"#],
+    }
+    .check();
+}
+
 /// Inside a schema with an `$id` of its own, `#` is that schema: a definition of the same name
 /// in the tool is another one. An `$id` that is no address changes nothing.
 #[test]
