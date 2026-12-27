@@ -53,6 +53,7 @@ the release's notes.
 - On Vulkan a mixture's reply beside idle conversations that fill VRAM is 5 to 8 % faster: the idle ones make room for it (#551)
 - Muse Glimmer writes faster with its DFlash2 drafter, 6 to 53 % by text with UD-Q4_K_XL on a tensor split over two cards (#549)
 - `--generation-floor` is 15 tokens/s by default, not 20: a 27K prompt beside a reply is read 11 to 17 % sooner on two dense models, and the reply writes slower meanwhile (#553)
+- On Vulkan a mixture holds more experts in RAM: on NVIDIA the driver's heap but for 512 MiB, not three quarters of it, and on every card what does not fit there in ordinary RAM instead of on the drive (#576)
 
 ### Bug fixes
 
@@ -114,3 +115,5 @@ the release's notes.
 - The test of drafts beside a paused prompt pass no longer fails at a near tie, and a second one compares the bits (#563)
 - The user documents recommend `--cache` for agents and long conversations, and say what it costs (#559)
 - The results of 0.1.0 against Strata and llama.cpp, for one request and four agents (#560)
+- The results of 0.1.0 on an RTX 5060 Ti against Strata and llama.cpp, over the RAM each engine gets (#575)
+- `tools/turing-kit/run.py` checks and times the kernels on an RTX 20 or GTX 16 card and packs the result to send (#578)
