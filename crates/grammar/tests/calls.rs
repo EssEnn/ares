@@ -1165,6 +1165,11 @@ fn an_argument_keeps_its_dialect() {
     own["id"] = json!("https://example.org/a");
     own["definitions"] = named("point");
     cases.push(json!({"properties": {"a": own}, "definitions": {"p": {"type": "string"}}}));
+    // The engine finds a schema by the newer `$id` in any dialect.
+    cases.push(json!({
+        "properties": {"a": list_of("point")},
+        "$defs": {"p": point(json!({"$schema": draft_4, "$id": "point"}))},
+    }));
     for parameters in cases {
         Held { parameters, key: "a", are: POINTS, are_not: NO_POINTS }.check();
     }

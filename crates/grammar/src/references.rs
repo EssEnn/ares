@@ -464,7 +464,7 @@ fn dialect(schema: &Json) -> Option<Dialect> {
 
 /// The address a schema gives itself. One that cannot be read is none.
 fn address(schema: &Json, draft_4: bool) -> Option<&str> {
-    let id = schema.get(if draft_4 { "id" } else { "$id" })?;
+    let id = (draft_4.then(|| schema.get("id")).flatten()).or_else(|| schema.get("$id"))?;
     let address = id.as_str()?.trim_end_matches('#');
     let is = !address.is_empty() && !address.starts_with('#') && UriRef::parse(address).is_ok();
     is.then_some(address)
