@@ -456,8 +456,13 @@ engine's Lark syntax, after llama-server's grammar for this format
 - The name is one of the request's tools.
 - The arguments are the schema's properties, each once: the required ones first in any order (in
   schema order above six, llama.cpp's limit), then the others in any order.
-- A value whose schema allows no string is JSON the schema accepts (the engine's JSON compiler,
-  with the tool schema's definitions for references).
+- A value whose schema allows no string is JSON the schema accepts (the engine's JSON compiler). A
+  `$ref` is read in the tool's whole schema as the engine reads one in a whole schema: a pointer
+  (`#/properties/from`, `#`) or an `$anchor` from the nearest schema around it with an `$id` (`id`
+  in draft 4), or the `$id` of another schema. What the argument's references reach goes with it
+  (`crates/grammar/src/references.rs`), without what is said to readers alone (`description`,
+  `examples`). Each argument has its own copy, so all of a request's tools may take 16 MiB with
+  their copies; past that the request is refused with a 400.
 - A value that can only be a string is text up to the closing tag, or one of its `enum` or
   `const` strings. Its schema's rules still apply (`crates/grammar/src/strings.rs`): `pattern` as
   JSON Schema reads one (unanchored unless `^` or `$`, also inside a group or alternation at the
@@ -472,6 +477,19 @@ engine's Lark syntax, after llama-server's grammar for this format
   the schema together from others). A tool name that needs an escape in a JSON string is refused.
 - A call may be followed by white space and, when several are allowed, another call; then the
   reply ends. `strict` changes nothing.
+- The engine calls itself for every schema inside another, also over a reference, and refuses a
+  schema after 50 000 of them ("schema too large", a 400). So a grammar is compiled on a thread of
+  its own with a stack for that many (600 MiB, taken only as far as it is used: about 250 MB at
+  the very most). The same holds for the schema of a `response_format`.
+- The engine numbers the symbols of a grammar with 16 bits and panics when they are too many, which
+  ends a server built for release. So Ares builds the grammar first, counts them as the engine
+  will, and refuses a grammar of 65 525 or more with a 400. This holds for a grammar of any kind.
+- For a GBNF grammar the engine calls itself for the rule that a rule names and for a group inside
+  another, and has no limit of its own. Ares refuses more than 100 000 of them together (each rule
+  counts one, and the groups inside each other in it).
+- The schema of a tool or an argument may set the engine's own options (`x-guidance`). The engine
+  tells 256 kinds of white space apart and panics at one more, so the tools of one request may have
+  200 different `x-guidance` options; more are refused with a 400.
 - A rule that makes no sense (`minLength` above `maxLength`; a pattern that is no regular
   expression, has an anchor away from its edges or a word boundary) refuses the request with a
   400. An unknown `format` is left out, as llama-server does.
