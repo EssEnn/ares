@@ -1074,26 +1074,69 @@ fn an_argument_names_itself_by_its_address() {
 }
 
 /// The copies of what an argument reaches are numbered. A reference that names nothing is
-/// refused, also when its name is the number of a copy.
+/// refused in every spelling, also when its name is the number of a copy, or an anchor that
+/// stands in a schema with an address of its own.
 #[test]
 fn a_reference_that_names_nothing_is_refused() {
     let toy = toy();
-    for name in ["0", "1", "gone"] {
+    for reference in [
+        "#/$defs/0",
+        "#/$defs/1",
+        "#/$defs/gone",
+        "#/%24defs/0",
+        "/#/$defs/0",
+        "json-schema:///#/$defs/0",
+        "JSON-SCHEMA:///x/..#/%24defs/0",
+        "other#/$defs/0",
+        "#gone",
+        "#inside",
+        "gone",
+        "https://example.org/gone#/$defs/0",
+        "not an address",
+    ] {
         let parameters = schema(json!({
             "properties": {"a": {
                 "type": "object",
                 "properties": {
                     "p": {"$ref": "#/$defs/p"},
                     "q": {"$ref": "#/$defs/q"},
-                    "gone": {"$ref": format!("#/$defs/{name}")},
+                    "other": {"$ref": "other"},
+                    "gone": {"$ref": reference},
                 },
             }},
-            "$defs": {"p": point(json!({})), "q": {"type": "integer"}},
+            "$defs": {
+                "p": point(json!({})),
+                "q": {"type": "integer"},
+                "other": {"$id": "other", "items": {"$anchor": "inside", "type": "integer"}},
+            },
         }));
         let lark = grammar_of(&parameters).expect("a grammar");
-        let error = toy.compiler.compile(Source::Lark(&lark)).unwrap_err().to_string();
-        assert!(error.contains(name), "{error}");
+        assert!(toy.compiler.compile(Source::Lark(&lark)).is_err(), "{reference}\n{lark}");
     }
+}
+
+/// The document that has no address is `json-schema:///` to the engine. A reference may write
+/// that out, and may name a dialect, which the engine knows.
+#[test]
+fn a_reference_may_write_out_the_address_of_the_document() {
+    for reference in ["json-schema:///#/$defs/p", "/#/$defs/p", "/#point"] {
+        let definitions = json!({"p": point(json!({"$anchor": "point"}))});
+        let mut own = list_of(reference);
+        own["$defs"] = definitions.clone();
+        for parameters in [
+            json!({"properties": {"a": list_of(reference)}, "$defs": definitions}),
+            json!({"properties": {"a": own}}),
+        ] {
+            Held { parameters, key: "a", are: POINTS, are_not: NO_POINTS }.check();
+        }
+    }
+    Held {
+        parameters: json!({"properties": {"a": list_of("http://json-schema.org/draft-07/schema#")}}),
+        key: "a",
+        are: &[r#"[{"type": "string"}]"#],
+        are_not: &["[1]"],
+    }
+    .check();
 }
 
 /// Inside a schema with an `$id` of its own, `#` is that schema: a definition of the same name

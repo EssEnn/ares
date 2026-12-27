@@ -22,6 +22,9 @@ use crate::Error;
 /// take the square of their number. Schemas that people write stay far below it.
 const MOST_BYTES: usize = 16 << 20;
 
+/// The address the engine gives a document that has none.
+const DOCUMENT: &str = "json-schema:///";
+
 /// Objects of up to this many members are looked through for a name; larger ones get an index.
 const SCANNED: usize = 16;
 
@@ -68,7 +71,8 @@ impl<'a> Place<'a> {
 
     /// `schema`, which stands inside this place.
     pub(crate) fn inside(self, schema: &'a Json) -> Self {
-        Self { schema, base: if address(schema).is_some() { schema } else { self.base }, ..self }
+        let base = if address(schema).is_some() { schema } else { self.base };
+        Self { schema, base, ..self }
     }
 
     /// `schema`, an argument, which stands inside this place.
@@ -128,19 +132,44 @@ impl<'a> Document<'a> {
     fn look_up(&self, reference: &str, place: Place<'a>) -> Option<Place<'a>> {
         let (address, fragment) = reference.split_once('#').unwrap_or((reference, ""));
         let fragment = decoded(fragment);
-        if address.is_empty() {
-            let base = match std::ptr::eq(place.base, self.root.schema) {
-                true => self.root,
-                false => Place { schema: place.base, ..place },
-            };
-            return (self.within(base, &fragment))
-                .or_else(|| self.within(self.root, &fragment))
-                .or_else(|| self.within(place.argument(place.argument?), &fragment));
+        let base = if !address.is_empty() {
+            *self.names().addresses.get(self.whole(address, place)?.as_str())?
+        } else if std::ptr::eq(place.base, self.root.schema) {
+            self.root
+        } else {
+            Place { schema: place.base, ..place }
+        };
+        let found = self.within(base, &fragment);
+        if !address.is_empty() && !std::ptr::eq(base.schema, self.root.schema) {
+            return found;
         }
-        let names = self.names();
-        let base = names.of.get(&std::ptr::from_ref(place.base))?;
-        let whole = uri::resolve_against(&base.borrow(), address).ok()?;
-        self.within(*names.addresses.get(whole.as_str())?, &fragment)
+        found
+            .or_else(|| self.within(self.root, &fragment))
+            .or_else(|| self.within(place.argument(place.argument?), &fragment))
+    }
+
+    /// The whole address that `address` is when a schema in `place` writes it.
+    fn whole(&self, address: &str, place: Place<'a>) -> Option<Uri<String>> {
+        let base = self.names().of.get(&std::ptr::from_ref(place.base))?;
+        uri::resolve_against(&base.borrow(), address).ok()
+    }
+
+    /// What stands in a copy for a `reference` that names nothing in the document. It must not
+    /// name a copy by chance. The engine refuses it, unless it is the address of a schema that
+    /// the engine knows itself, such as a dialect of JSON Schema.
+    fn elsewhere(&self, reference: &str, place: Place<'a>) -> String {
+        let (address, fragment) = match reference.split_once('#') {
+            Some((address, _)) => (address, &reference[address.len()..]),
+            None => (reference, ""),
+        };
+        if !address.is_empty()
+            && let Some(whole) = self.whole(address, place)
+            && !self.names().addresses.contains_key(whole.as_str())
+        {
+            return format!("{whole}{fragment}");
+        }
+        let name = reference.strip_prefix("#/$defs/").unwrap_or(reference);
+        format!("#/$defs/unknown/{}", name.replace('#', "/"))
     }
 
     /// What `fragment` names in the schema `base`, which has an address: that schema, a pointer
@@ -183,8 +212,9 @@ impl<'a> Document<'a> {
         self.names.get_or_init(|| {
             let mut names =
                 Names { of: HashMap::new(), addresses: HashMap::new(), anchors: HashMap::new() };
-            let document = uri::from_str("").expect("the address of a document without one");
+            let document = uri::from_str(DOCUMENT).expect("an address");
             names.of.insert(self.root.schema, document);
+            names.addresses.insert(DOCUMENT.to_owned(), self.root);
             names.collect(self.root, self.root.schema);
             names
         })
@@ -289,11 +319,13 @@ impl<'d, 'a> Reached<'d, 'a> {
             match (key.as_str(), value) {
                 ("$ref", Json::String(reference)) => {
                     room.take(bytes(value))?;
-                    if let Some(target) = self.document.target(reference, place) {
-                        let next = self.places.len();
-                        if *self.numbers.entry(target.schema).or_insert(next) == next {
-                            self.places.push(target);
-                        }
+                    let Some(target) = self.document.target(reference, place) else {
+                        room.take(self.document.elsewhere(reference, place).len())?;
+                        continue;
+                    };
+                    let next = self.places.len();
+                    if *self.numbers.entry(target.schema).or_insert(next) == next {
+                        self.places.push(target);
                     }
                 }
                 _ => match holds(key, value) {
@@ -337,9 +369,9 @@ impl<'d, 'a> Reached<'d, 'a> {
         let mut copy = Vec::with_capacity(members.len());
         for (key, value) in members {
             let value = match (key.as_str(), value) {
-                // The address and the dialect of a document, which a copy inside another is not:
-                // the references in it would be read from there on.
-                ("$id" | "$schema", Json::String(_)) => continue,
+                // The references in a copy name the copies, from the whole document on. So it has
+                // no address, and no other name, which a reference to nothing could find.
+                ("$id" | "$schema" | "$anchor" | "$dynamicAnchor", Json::String(_)) => continue,
                 ("$ref", Json::String(reference)) => Json::from(self.renamed(reference, place)),
                 _ => match holds(key, value) {
                     Holds::Values => value.clone(),
@@ -358,16 +390,12 @@ impl<'d, 'a> Reached<'d, 'a> {
         Json::Object(copy)
     }
 
-    /// The reference to the copy of what `reference` names. One that names nothing must not
-    /// name a copy by chance.
+    /// The reference to the copy of what `reference` names.
     fn renamed(&self, reference: &'a str, place: Place<'a>) -> String {
         let target = self.document.target(reference, place);
         match target.and_then(|to| self.numbers.get(&std::ptr::from_ref(to.schema))) {
             Some(number) => format!("#/$defs/{number}"),
-            None => match reference.strip_prefix("#/$defs/") {
-                Some(name) => format!("#/$defs/unknown/{name}"),
-                None => reference.to_owned(),
-            },
+            None => self.document.elsewhere(reference, place),
         }
     }
 }
