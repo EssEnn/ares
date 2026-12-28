@@ -26,7 +26,7 @@ ares-linux-x86_64/ares --version
 
 The binary picks the backend when it loads a model: CUDA where the NVIDIA driver is there and new
 enough, Vulkan otherwise, and the log says which and why. An NVIDIA driver older than CUDA 13
-runs the card through Vulkan, with a warning ([hardware.md](hardware.md#cuda-or-vulkan)).
+runs the card through Vulkan, with a warning ([hardware.md](hardware.md#cuda-hip-or-vulkan)).
 
 The rest of this page writes `ares` for the binary: `ares-linux-x86_64/ares` here, or
 `target/release/ares` for a build from the source.
@@ -77,7 +77,7 @@ a while.
 | Build variable | Meaning | Default |
 | --- | --- | --- |
 | `ARES_CUDA_ARCHS` | Compute capabilities to build machine code for, such as `89` for one RTX 40 card. A class that is not tested builds with a warning; a class below Turing (7.5), or one the installed `nvcc` does not list, is an error. | the tested classes and Turing, `75,86,89,120` |
-| `ROCM_PATH`, `HIPCXX` | Where ROCm is, or its `clang++`: a build that finds it also has kernels for AMD cards through HIP, untested so far ([hardware.md](hardware.md#amd-cards-through-hip)). | `/opt/rocm` |
+| `ROCM_PATH`, `HIPCXX` | Where ROCm is, or its `clang++`: a build that finds it also has kernels for AMD cards through HIP, which RDNA 4 then takes by itself ([hardware.md](hardware.md#amd-cards-through-hip)). | `/opt/rocm` |
 | `NVCC` | The CUDA compiler. | `$CUDA_PATH/bin/nvcc`, `$CUDA_HOME/bin/nvcc`, `nvcc` on `PATH`, `/opt/cuda/bin/nvcc`, `/usr/local/cuda/bin/nvcc` |
 | `GLSLC` | The shader compiler. | `glslc` on `PATH`, `$VULKAN_SDK/bin/glslc`, `/usr/bin/glslc`, `/usr/local/bin/glslc` |
 | `ARES_BUILD_COMMIT` | The commit `ares --version` names when the source is neither a git checkout nor an archive git wrote (a copy without `.git`). An archive git wrote, such as a release's source archive on GitHub, names its commit and release itself. | git's commit in a checkout or an archive, else `unknown` |
