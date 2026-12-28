@@ -328,7 +328,7 @@ struct Entry {
     /// Its place in the line of loads, while someone wants it loaded.
     wanted: Option<u64>,
     /// A load nobody waits for: at start, or asked through the endpoint, also
-    /// while the model is being unloaded.
+    /// while the model is being unloaded or is to make room for another one.
     asked: bool,
     /// What is being fetched for it.
     fetching: Option<String>,
@@ -542,7 +542,8 @@ impl Shared {
             if let Some(taker) = state.entries[index].gives_way_to
                 && state.entries[taker].wanted.is_none()
             {
-                state.entries[index].gives_way_to = None;
+                // It stays loaded: a load asked for meanwhile has nothing left to do.
+                (state.entries[index].gives_way_to, state.entries[index].asked) = (None, false);
                 for entry in &mut state.entries {
                     entry.blocked = None;
                 }
@@ -683,7 +684,7 @@ impl Shared {
             entry.attempts += 1;
         }
         self.say(entry, None);
-        // A load asked for while the unload ran.
+        // A load asked for while the unload ran, or before it, when the model was to make room.
         if entry.asked {
             self.want(&mut state, index);
         }
@@ -1437,7 +1438,8 @@ impl Models {
             // The load that runs is its own from now on, also when that finds no room and
             // the request that wanted it goes away.
             Phase::Loading => entry.asked = true,
-            Phase::Loaded => {}
+            // One that is to make room for another load is loaded again after that one.
+            Phase::Loaded => entry.asked = entry.gives_way_to.is_some(),
         }
         drop(state);
         shared.changed();

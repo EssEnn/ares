@@ -1215,6 +1215,39 @@ async fn an_unload_asked_for_during_a_load_that_nobody_wants_any_more_is_not_the
 }
 
 #[tokio::test]
+async fn a_load_asked_for_while_the_model_is_to_make_room_comes_after_the_other_load() {
+    let w = world(EITHER, &[10]);
+    let on_a = w.models.acquire("a").await.expect("a loads");
+    let for_b = w.request("b");
+    eventually("b to wait for room", || w.status("b").1.is_some()).await;
+    w.models.ask_load("a").expect("a preset");
+    drop(on_a);
+    drop(for_b.await.expect("no panic").expect("b loads"));
+    w.until("a", "loaded").await;
+    assert_eq!(w.machine.log(), ["load a", "unload a", "load b", "unload b", "load a"]);
+}
+
+#[tokio::test]
+async fn a_load_asked_for_while_the_model_is_to_make_room_is_done_when_it_need_not() {
+    let w = world(&EITHER.replace("[b]", "idle-unload = 5\n[b]"), &[10]);
+    let on_a = w.models.acquire("a").await.expect("a loads");
+    let gone = w.request("b");
+    eventually("b to wait for room", || w.status("b").1.is_some()).await;
+    w.models.ask_load("a").expect("a preset");
+    gone.abort();
+    let _ = gone.await;
+    w.until("b", "unloaded").await;
+    // a stays loaded, so its idle time ends as ever, and no load follows.
+    drop(on_a);
+    w.clock.advance(5);
+    w.until_logged("unload a").await;
+    w.until("a", "unloaded").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(w.is("a", "unloaded"));
+    assert_eq!(w.machine.log(), ["load a", "unload a"]);
+}
+
+#[tokio::test]
 async fn models_marked_for_it_are_loaded_at_start_and_one_model_alone_is_never_unloaded() {
     let ini = "\
 [a]
