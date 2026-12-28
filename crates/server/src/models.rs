@@ -363,6 +363,13 @@ impl Entry {
         self.wanted.is_some() && (self.waiters > 0 || self.asked)
     }
 
+    /// Takes it out of the line of loads. An unload asked for during the load that ends here
+    /// goes with it: it is not the next load's. A load that only waits for room keeps it.
+    fn leave_line(&mut self) {
+        (self.wanted, self.asked, self.blocked) = (None, false, None);
+        self.unload_asked = false;
+    }
+
     fn status(&self) -> (&'static str, Option<String>) {
         match self.phase {
             Phase::Loading => ("loading", None),
@@ -517,7 +524,7 @@ impl Shared {
         for entry in &mut state.entries {
             // A load that nobody waits for any more is not done.
             if entry.wanted.is_some() && (ending || !entry.load_wanted()) {
-                (entry.wanted, entry.asked, entry.blocked) = (None, false, None);
+                entry.leave_line();
                 self.say(entry, None);
                 changed = true;
             }
@@ -810,7 +817,7 @@ impl Shared {
                     | LoadFailure::NoRoom(why)
                     | LoadFailure::DevicesLost(why),
                 ) => {
-                    (entry.wanted, entry.asked, entry.blocked) = (None, false, None);
+                    entry.leave_line();
                     entry.failure = Some(why);
                     entry.attempts += 1;
                 }
@@ -878,7 +885,7 @@ impl Shared {
         if let Err(LoadFailure::DevicesLost(why)) = result {
             // No other model and no next attempt can load in this process.
             let entry = &mut state.entries[index];
-            (entry.wanted, entry.asked, entry.blocked) = (None, false, None);
+            entry.leave_line();
             entry.attempts += 1;
             let reason = format!(
                 "the load of the model '{}' failed, and the driver refuses every device to the \
@@ -940,14 +947,10 @@ impl Shared {
                 }
             }
         };
-        // An unload asked for meanwhile has nothing to unload: it is not the next load's.
-        if state.entries[index].phase != Phase::Loaded {
-            state.entries[index].unload_asked = false;
-        }
         if let Some(why) = failed {
             let entry = &mut state.entries[index];
             entry.phase = Phase::Unloaded;
-            (entry.wanted, entry.asked, entry.blocked) = (None, false, None);
+            entry.leave_line();
             entry.failure = Some(why);
             entry.attempts += 1;
             self.say(entry, None);

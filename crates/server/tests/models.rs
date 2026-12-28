@@ -1177,6 +1177,44 @@ async fn an_unload_asked_for_during_a_load_that_fails_is_not_the_next_loads() {
 }
 
 #[tokio::test]
+async fn an_unload_asked_for_during_a_load_that_finds_no_room_yet_comes_after_the_request() {
+    let w = world(EITHER, &[10]);
+    drop(w.models.acquire("b").await.expect("b loads"));
+    let plan = w.machine.plan_latch("a");
+    let request = w.request("a");
+    w.until_logged("plan a").await;
+    w.models.ask_unload("a").expect("a preset");
+    // b makes room, and the load runs again for the request that still waits.
+    plan.open();
+    drop(request.await.expect("no panic").expect("a loads"));
+    w.until("a", "unloaded").await;
+    assert_eq!(w.machine.log(), ["load b", "plan a", "unload b", "load a", "unload a"]);
+}
+
+#[tokio::test]
+async fn an_unload_asked_for_during_a_load_that_nobody_wants_any_more_is_not_the_next_loads() {
+    let w = world(EITHER, &[10]);
+    let on_b = w.models.acquire("b").await.expect("b loads");
+    let plan = w.machine.plan_latch("a");
+    let gone = w.request("a");
+    w.until_logged("plan a").await;
+    w.models.ask_unload("a").expect("a preset");
+    plan.open();
+    // It waits for b, which is busy, and its only request goes away.
+    eventually("a to wait for room", || w.status("a").1.is_some()).await;
+    gone.abort();
+    let _ = gone.await;
+    w.until("a", "unloaded").await;
+    drop(on_b);
+    // The next request's model stays.
+    drop(w.models.acquire("a").await.expect("a loads"));
+    w.models.ask_unload("b").expect("a preset");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(w.is("a", "loaded"));
+    assert_eq!(w.machine.log(), ["load b", "plan a", "unload b", "load a"]);
+}
+
+#[tokio::test]
 async fn models_marked_for_it_are_loaded_at_start_and_one_model_alone_is_never_unloaded() {
     let ini = "\
 [a]
