@@ -437,7 +437,9 @@ a plan that does not fit is refused at the plan. A mixture whose experts fit the
 has all of them in slots and none in the tier in RAM, which is planned with the experts no slot
 holds. Another device of the same load with a host heap of its own (a discrete card, or a host
 heap that is not the device's own) keeps its cap: the smaller of the pool and that heap holds at
-both times. What other engines of the process booked is not subtracted from the pool: its bytes
+both times. Past the cap of a pool a mixture's tier has no ordinary RAM, as it has past a heap of the
+card's own ([host memory](host-memory.md)): that RAM is the device's in the plan. So `Budget::cut_to`
+cuts the limit itself there, and the context's plan counts none (`KvRam::ordinary`). What other engines of the process booked is not subtracted from the pool: its bytes
 come from what the machine has available now, which their memory has already lowered.
 
 ### The largest buffer
