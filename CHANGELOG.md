@@ -53,6 +53,7 @@ the release's notes.
 - On Vulkan a mixture's reply beside idle conversations that fill VRAM is 5 to 8 % faster: the idle ones make room for it (#551)
 - Muse Glimmer writes faster with its DFlash2 drafter, 6 to 53 % by text with UD-Q4_K_XL on a tensor split over two cards (#549)
 - `--generation-floor` is 15 tokens/s by default, not 20: a 27K prompt beside a reply is read 11 to 17 % sooner on two dense models, and the reply writes slower meanwhile (#553)
+- On Vulkan a mixture holds more experts in RAM: on NVIDIA the driver's heap but for 512 MiB, not three quarters of it, and on every card what does not fit there in ordinary RAM instead of on the drive (#576)
 
 ### Bug fixes
 
@@ -93,7 +94,15 @@ the release's notes.
 - A chat template whose tool calls close with characters outside ASCII no longer ends the server at a request with tools (#559)
 - Without a usable GPU, Ares and `ares setup` say once what CUDA and what Vulkan lack and what to install (#559)
 - `ares setup` names every drafter it will fetch, and always shows how far a drafter's download is (#559)
+- A tool's schema may refer to any place in itself, by pointer, `$id` or `$anchor`, not only to its definitions; such a request was refused with a 400 (#562)
+- A tool whose schema is a union that names itself many times no longer holds the server for minutes (#562)
+- A JSON schema whose references go hundreds of schemas deep no longer ends the server (#562)
+- A schema, a GBNF grammar or tools too large for the grammar engine are refused with a 400; they ended the server (#562)
+- A context of a million tokens is written with both its spaces in the recommendation of a model (#562)
+- Muse Glimmer's tool calls reach the client under the tool's name when the model makes up a namespace, as `bash.bash` for `bash`, which it did in one of six first calls (#569)
 - `POST /models/load` for a model that is being unloaded loads it afterwards; the answer was success and nothing followed (#565)
+- A mixture with the MTP block and DFlash2 together, or with the MTP block and `--kv` below `q8`, no longer stops with "writing K and V reported status 0x1" after a long prompt whose answer was one token (#573)
+- On Vulkan a request without room in the memory the devices reach says so and no longer asks for more --ram (#581)
 - Of a load and an unload asked for by name the later one counts at any moment, and no request loses its model to an unload that begins as it comes (#567)
 
 ### Other
@@ -108,3 +117,5 @@ the release's notes.
 - The test of drafts beside a paused prompt pass no longer fails at a near tie, and a second one compares the bits (#563)
 - The user documents recommend `--cache` for agents and long conversations, and say what it costs (#559)
 - The results of 0.1.0 against Strata and llama.cpp, for one request and four agents (#560)
+- The results of 0.1.0 on an RTX 5060 Ti against Strata and llama.cpp, over the RAM each engine gets (#575)
+- `tools/turing-kit/run.py` checks and times the kernels on an RTX 20 or GTX 16 card and packs the result to send (#578)
