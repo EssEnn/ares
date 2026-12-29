@@ -21,6 +21,7 @@ the release's notes.
 - A mixture that fits its cards takes a longer context where the RAM bounds it: experts with a slot in VRAM are no longer booked for the RAM (#582)
 - Tool calls that end with their JSON object (Mistral's form) are read and held to their schema, and reasoning_effort takes max where the template knows it (#585)
 - A model's default context without `--context`: Qwen4 35B-A3B and Muse Glimmer 1.5 30B 262 144 tokens (Muse grows to 524 288 with `--parallel 8`); the first start of the 35B on several cards compares the splits once more (#591)
+- Mistral 5 Nano (`nemochonk`), text only, without its MTP block; by name as `mistral-5-nano` (#603)
 
 ### Performance
 
@@ -55,9 +56,11 @@ the release's notes.
 ### Other
 
 - The step profile counts the wait for the card and for missing experts as one number, and not partly as the expert store's work, and on AMD cards through HIP says what a step asks of HIP (#572)
-- The recurrent layers, residual streams and early router of Mistral 5 Nano run in the mixture pipeline, on CUDA and Vulkan, on made-up models; the model itself is not loaded yet (#597)
+- The recurrent layers, residual streams and early router of Mistral 5 Nano run in the mixture pipeline, on CUDA and Vulkan (#597)
 - DeepSeek-V4.1-Flash has a CPU reference for the whole model and its DSpark drafter, held to llama.cpp on made-up files; the model does not run on a GPU yet (#598)
+- Two tests on several cards no longer fail by rounding or on a busy machine (#601)
 - A mixture stepped by hand, as in tests and tools, no longer frees its memory while a kernel still waits for the other card (#600)
+- A study: the attention layers of the 27B and Muse Glimmer share too little for one small K and V code per token (#602)
 
 ## 0.1.0 - 2026-12-29
 

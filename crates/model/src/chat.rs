@@ -3227,8 +3227,7 @@ mod tests {
         }
     }
 
-    /// The control tokens that the template of DeepSeek-V4.1 or of Mistral 5 Nano writes. In
-    /// DeepSeek's own vocabulary `<think>`, `</think>` and the mark of DSML are user defined.
+    /// The control tokens that the template of DeepSeek-V4.1 or of Mistral 5 Nano writes.
     const DEEPSEEK41: [&str; 15] = [
         "<\u{ff5c}begin\u{2581}of\u{2581}sentence\u{ff5c}>",
         "<\u{ff5c}end\u{2581}of\u{2581}sentence\u{ff5c}>",
@@ -3483,7 +3482,7 @@ mod tests {
     /// control tokens, all of them spelled in every place: the prompt has the control tokens of
     /// the same conversation with harmless words, and no trace of a break.
     #[test]
-    fn no_template_of_the_collection_makes_outside_text_a_control_token() {
+    fn a_tag_of_a_template_in_outside_text_stays_text_in_the_collection() {
         let mut held = 0;
         for (name, source) in collected_templates() {
             let tags = tags_of(&source);
