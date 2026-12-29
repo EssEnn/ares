@@ -10,6 +10,16 @@ the release's notes.
 
 ### Features
 
+### Performance
+
+### Bug fixes
+
+### Other
+
+## 0.1.0 - 2026-12-29
+
+### Features
+
 - Release binaries for Linux x86_64, with CUDA or Vulkan chosen at run time (#478)
 - Models: Qwen4-35B-A3B, dense Qwen4 and the text of Muse Glimmer 1.5 30B, beside Qwen3.8 27B and Flash-Next (#188, #263, #271, #431)
 - AMD GPUs through Vulkan: dense models, mixtures, K and V in RAM, images; Intel and integrated GPUs are not supported yet (#121, #293, #317, #459)
