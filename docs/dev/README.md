@@ -87,6 +87,7 @@ Some documents name paths on the development machine (notes, benches and capture
 | [`pipelines.md`](experiments/pipelines.md) | the steps of the two pipelines against main (the 27B's decode and prompt) |
 | [`expert-kinds.md`](experiments/expert-kinds.md) | what other kinds of router and expert cost the kernels' registers, Mistral 5 Nano's router and hidden values |
 | [`recurrent-kinds.md`](experiments/recurrent-kinds.md) | the delta product and the streams of Mistral 5 Nano: accuracy, registers, VRAM, time per kernel, and that Qwen's models did not move |
+| [`mistral-5-nano.md`](experiments/mistral-5-nano.md) | Mistral 5 Nano in the server: its tokens against llama.cpp's, what a load books, the first speeds on an RTX 5060 Ti and on an RTX 4070 with an RTX 3060, where a decode step's time goes |
 | [`hip-decode.md`](experiments/hip-decode.md) | why the 35B decoded slower through HIP than through Vulkan on the first AMD card, from its logs, and what was built for it |
 | [`muse-glimmer.md`](experiments/muse-glimmer.md) | Muse Glimmer's sliding-window prompt tiles, the prompt kernel's spills, VRAM, load and unload |
 | [`release-0-1-0.md`](experiments/release-0-1-0.md) | The runs behind the results of 0.1.0: Ares against Strata and llama.cpp, one request and four agents |
@@ -221,7 +222,7 @@ variable, the same in every crate:
 | `ARES_TEST_QWEN4_35B_MTP` | Qwen4-35B-A3B's MTP block alone (`MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf`), beside the one every quant carries |
 | `ARES_TEST_QWEN4_35B_UNCENSORED` | AtomicChat's uncensored edit of the 35B in one file (`Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf`), for `real_qwen4` |
 | `ARES_TEST_DEEPSEEK41` | DeepSeek-V4.1-Flash's first part (`DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf`, all metadata and no tensor), for the configuration (`deepseek41_real`) |
-| `ARES_TEST_MISTRAL5_NANO` | Mistral 5 Nano, the first part of its split file (`NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf`), for the CPU reference (`nemochonk_real`) and the tokenizer's tests |
+| `ARES_TEST_MISTRAL5_NANO` | Mistral 5 Nano, the first part of its split file (`NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf`), for the CPU reference (`nemochonk_real`), the server (`real_nemochonk`) and the tokenizer's tests |
 | `ARES_TEST_MISTRAL5_NANO_MTP` | Mistral 5 Nano's MTP block alone (`mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf`), for the same test |
 | `ARES_TEST_MUSE` | Muse Glimmer 1.5 30B (`Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`) |
 | `ARES_TEST_MUSE_IQ2` | Muse Glimmer 1.5 30B in IQ2_XXS (`Muse-Glimmer-1.5-30B-UD-IQ2_XXS.gguf`, one card), which `real_images` serves with its projector on CUDA and on Vulkan, and `real_cache` past its attention window |
