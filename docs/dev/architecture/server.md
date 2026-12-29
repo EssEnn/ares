@@ -655,6 +655,8 @@ nowhere) fails the load.
   one that has begun is finished and leaves the model loaded and idle.
 - One task does every load and unload, one at a time, so what the devices report free is what the
   next load plans against.
+- Of a load and an unload asked for by name the later one counts, whatever the model is doing.
+  Each looks again whether there is a reason for it when it begins, under the lock that begins it.
 - A model by name may need a download first, a step of its own beside the manager
   ([Models by name](models-by-name.md)).
 
@@ -674,8 +676,9 @@ its load, less beside other models: presets that share a device should name `con
 
 A model serving requests is never unloaded under them. When only such models are loaded, the one
 used least recently gives way: it takes no new requests (they wait behind the load and load it
-again after), and it is unloaded when its running requests end. No request gets 503 because
-another model is busy (decision 16 of the feature checklist). `/v1/models` shows it as `loading`
+again after), and it is unloaded when its running requests end. A load asked for by name
+meanwhile brings it back after the other load, too. No request gets 503 because another model is
+busy (decision 16 of the feature checklist). `/v1/models` shows it as `loading`
 with `waiting for room: ...`. The cost: with requests for two models that cannot be loaded
 together, the server alternates at the pace of its loads.
 

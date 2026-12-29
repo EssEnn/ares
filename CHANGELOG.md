@@ -103,6 +103,7 @@ the release's notes.
 - `POST /models/load` for a model that is being unloaded loads it afterwards; the answer was success and nothing followed (#565)
 - A mixture with the MTP block and DFlash2 together, or with the MTP block and `--kv` below `q8`, no longer stops with "writing K and V reported status 0x1" after a long prompt whose answer was one token (#573)
 - On Vulkan a request without room in the memory the devices reach says so and no longer asks for more --ram (#581)
+- Of a load and an unload asked for by name the later one counts at any moment, and no request loses its model to an unload that begins as it comes (#567)
 
 ### Other
 
