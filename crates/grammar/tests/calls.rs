@@ -1591,3 +1591,87 @@ fn schemas_with_too_many_options_of_their_own_are_refused_by_name() {
         toy.grammar(Source::Lark(&lark(100, &format).unwrap()));
     }
 }
+
+/// The grammar of DSML calls of one tool `t` whose arguments have the schema `parameters`.
+fn dsml_grammar_of(parameters: &Json) -> Result<String, Error> {
+    let format = dsml_format();
+    let tools = [Callable { name: "t", parameters: Some(parameters) }];
+    CallRule { format: &format, tools: &tools, parallel: true, triggered: false }.lark()
+}
+
+/// The DSML form follows references as the tagged one does: to a place in the tool's schema, to
+/// an anchor, to the tool itself, and to a string, which is written as text and not as JSON.
+#[test]
+fn a_dsml_argument_follows_its_references() {
+    let toy = toy();
+    let point = point(json!({"$anchor": "point"}));
+    let parameters = schema(json!({
+        "type": "object",
+        "properties": {
+            "from": point,
+            "to": {"$ref": "#/properties/from"},
+            "path": list_of("#point"),
+            "child": {"$ref": "#"},
+            "unit": {"$ref": "#/components/unit"},
+        },
+        "additionalProperties": false,
+        "components": {"unit": {"type": "string", "enum": ["metre", "mile"]}},
+    }));
+    let lark = dsml_grammar_of(&parameters).expect("a grammar");
+    let sentence = |key: &str, value: &str, is_string: bool| {
+        is_sentence(&toy, &lark, &dsml_call("t", &[(key, value, is_string)]))
+    };
+    for (key, value) in [
+        ("to", r#"{"x": 1}"#),
+        ("path", r#"[{"x": 1}, {"x": 2}]"#),
+        ("child", r#"{"to": {"x": 1}, "unit": "mile"}"#),
+    ] {
+        assert!(sentence(key, value, false), "{key} {value}\n{lark}");
+        assert!(!sentence(key, value, true), "{key} {value} as text\n{lark}");
+    }
+    for (key, value) in
+        [("to", r#"{"y": 1}"#), ("path", r#"["x"]"#), ("child", r#"{"unit": "inch"}"#)]
+    {
+        assert!(!sentence(key, value, false), "{key} {value}\n{lark}");
+    }
+    assert!(sentence("unit", "mile", true) && !sentence("unit", "inch", true), "{lark}");
+    assert!(!sentence("unit", "\"mile\"", false), "{lark}");
+
+    // A reference that names nothing is refused, also by the number of a copy.
+    for reference in ["#/$defs/0", "#/$defs/gone", "#gone"] {
+        let parameters = schema(json!({
+            "properties": {"a": {"properties": {
+                "p": {"$ref": "#/$defs/p"},
+                "gone": {"$ref": reference},
+            }}},
+            "$defs": {"p": point},
+        }));
+        let lark = dsml_grammar_of(&parameters).expect("a grammar");
+        assert!(toy.compiler.compile(Source::Lark(&lark)).is_err(), "{reference}\n{lark}");
+    }
+}
+
+/// The limits on what the tools of a request may take hold in the DSML form too, over all of its
+/// tools.
+#[test]
+fn dsml_tools_past_the_limits_are_refused_by_name() {
+    let error = dsml_grammar_of(&ring(4000)).unwrap_err().to_string();
+    assert!(error.contains("16 MiB together"), "{error}");
+    let format = dsml_format();
+    let lark = |count: usize| {
+        let own = |at: usize| json!({"whitespace_pattern": format!("[ ]{{0,{}}}", at + 1)});
+        let schemas: Vec<Json> = (0..count)
+            .map(|at| {
+                schema(json!({"properties": {"a": {"type": "array", "x-guidance": own(at)}}}))
+            })
+            .collect();
+        let names: Vec<String> = (0..count).map(|at| format!("f{at}")).collect();
+        let tools: Vec<_> = (names.iter().zip(&schemas))
+            .map(|(name, schema)| Callable { name, parameters: Some(schema) })
+            .collect();
+        CallRule { format: &format, tools: &tools, parallel: false, triggered: false }.lark()
+    };
+    let error = lark(300).expect_err("the engine would panic");
+    assert!(matches!(&error, Error::Schema(m) if m.contains("x-guidance")), "{error:?}");
+    toy().grammar(Source::Lark(&lark(100).unwrap()));
+}
