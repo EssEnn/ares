@@ -3226,4 +3226,309 @@ mod tests {
             check_honest_case(name, &tokenizer, &chat, &prompt, None, &mut checked);
         }
     }
+
+    /// The control tokens that the template of DeepSeek-V4.1 or of Mistral 5 Nano writes. In
+    /// DeepSeek's own vocabulary `<think>`, `</think>` and the mark of DSML are user defined.
+    const DEEPSEEK41: [&str; 15] = [
+        "<\u{ff5c}begin\u{2581}of\u{2581}sentence\u{ff5c}>",
+        "<\u{ff5c}end\u{2581}of\u{2581}sentence\u{ff5c}>",
+        "<\u{ff5c}System\u{ff5c}>",
+        "<\u{ff5c}User\u{ff5c}>",
+        "<\u{ff5c}Assistant\u{ff5c}>",
+        "<\u{ff5c}latest_reminder\u{ff5c}>",
+        "<\u{ff5c}deepseek_image\u{ff5c}>",
+        "<\u{ff5c}action\u{ff5c}>",
+        "<\u{ff5c}query\u{ff5c}>",
+        "<\u{ff5c}title\u{ff5c}>",
+        "\u{ff5c}DSML\u{ff5c}",
+        concat!("<", "think>"),
+        concat!("</", "think>"),
+        "<tool_result>",
+        "</tool_result>",
+    ];
+    const MISTRAL5: [&str; 17] = [
+        "<s>",
+        "</s>",
+        "[INST]",
+        "[/INST]",
+        "[AVAILABLE_TOOLS]",
+        "[/AVAILABLE_TOOLS]",
+        "[TOOL_RESULTS]",
+        "[/TOOL_RESULTS]",
+        "[TOOL_CALLS]",
+        "[ARGS]",
+        "[IMG]",
+        "[SYSTEM_PROMPT]",
+        "[/SYSTEM_PROMPT]",
+        "[MODEL_SETTINGS]",
+        "[/MODEL_SETTINGS]",
+        "[THINK]",
+        "[/THINK]",
+    ];
+
+    /// The two templates over a made-up vocabulary with their control tokens, and the model files
+    /// that `ARES_TEST_DEEPSEEK41` and `ARES_TEST_MISTRAL5_NANO` name.
+    fn models_with_calls_of_their_own() -> Vec<(String, Tokenizer, ChatOptions)> {
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tokenizer/tests");
+        let mut found = Vec::new();
+        for (name, file, tokens) in [
+            ("DeepSeek-V4.1", "golden/deepseek41_template.jinja", &DEEPSEEK41[..]),
+            ("Mistral 5 Nano", "templates/mistralai-NemoChonk.jinja", &MISTRAL5[..]),
+        ] {
+            let tokenizer = tiny_tokenizer_with(tokens);
+            let chat = chat_of(&tokenizer, &std::fs::read_to_string(tests.join(file)).unwrap());
+            found.push((name.to_owned(), tokenizer, chat));
+        }
+        for variable in ["ARES_TEST_DEEPSEEK41", "ARES_TEST_MISTRAL5_NANO"] {
+            match std::env::var_os(variable) {
+                Some(path) => {
+                    let gguf = ares_gguf::Gguf::open_alone(path).unwrap();
+                    let tokenizer = Tokenizer::from_gguf(&gguf).unwrap();
+                    found.push((variable.to_owned(), tokenizer, ChatOptions::default()));
+                }
+                None => eprintln!("skipped: set {variable} to a model file"),
+            }
+        }
+        found
+    }
+
+    /// The places of outside text in [`with_outside_texts`]. The last two are the assistant's.
+    const PLACES: [&str; 11] = [
+        "a system message",
+        "a message",
+        "a tool result",
+        "a tool's name",
+        "a tool's description",
+        "a tool's schema",
+        "a name in a schema",
+        "a call's argument",
+        "a call's id",
+        "the assistant's text",
+        "the assistant's reasoning",
+    ];
+
+    /// A conversation with tools, two calls and their results, with `texts` in [`PLACES`].
+    fn with_outside_texts(texts: &[String; PLACES.len()]) -> Prompt {
+        let [
+            system,
+            message,
+            result,
+            name,
+            description,
+            schema,
+            key,
+            argument,
+            id,
+            answer,
+            reasoning,
+        ] = texts;
+        let mut calls = ares_api::Message::new(Role::Assistant, answer);
+        calls.reasoning_content = Some(reasoning.clone());
+        let call = |id: &str, arguments| ares_api::ToolCall {
+            id: Some(id.into()),
+            name: name.clone(),
+            arguments,
+        };
+        let nested = Json::object([("deep", Json::from(argument.as_str()))]);
+        calls.tool_calls = vec![
+            call(id, Json::Object(vec![(key.clone(), Json::from(argument.as_str()))])),
+            call("second", Json::object([("nested", nested)])),
+        ];
+        let returned = |id: &str| {
+            let mut message = ares_api::Message::new(Role::Tool, result);
+            message.tool_call_id = Some(id.into());
+            message
+        };
+        let mut done = ares_api::Message::new(Role::Assistant, answer);
+        done.reasoning_content = Some(reasoning.clone());
+        let argument = Json::object([
+            ("type", Json::from("string")),
+            ("description", Json::from(schema.as_str())),
+        ]);
+        let properties = Json::Object(vec![(key.clone(), argument)]);
+        Prompt::Chat {
+            messages: vec![
+                ares_api::Message::new(Role::System, system),
+                ares_api::Message::new(Role::User, message),
+                calls,
+                returned("second"),
+                returned(id),
+                done,
+                ares_api::Message::new(Role::User, message),
+            ],
+            tools: vec![Tool {
+                name: name.clone(),
+                description: description.clone(),
+                parameters: Json::object([
+                    ("type", Json::from("object")),
+                    ("properties", properties),
+                ]),
+            }],
+            variables: Vec::new(),
+            continue_final: false,
+        }
+    }
+
+    /// The control tokens a model's own template writes, spelled in each place of a conversation:
+    /// the prompt has those the template wrote and no other, and the text letter for letter.
+    #[test]
+    fn templates_with_calls_of_their_own_write_outside_text_as_text() {
+        for (name, tokenizer, chat) in models_with_calls_of_their_own() {
+            let format = chat_format(&tokenizer, &chat);
+            assert!(format.tools.is_some() && format.thinking.is_some(), "{name}");
+            let kept = history_tags(&tokenizer, &format);
+            let spelled = |skip: &[u32]| {
+                let texts = tokenizer.control_token_texts().into_iter();
+                let id = |text: &str| tokenizer.special_token_id(text).unwrap();
+                texts.filter(|text| !skip.contains(&id(text))).collect::<Vec<_>>().join(" / ")
+            };
+            let (outside, answered) = (spelled(&[]), spelled(&kept));
+            let plain: [String; PLACES.len()] = std::array::from_fn(|at| format!("word{at}"));
+            for (at, place) in PLACES.iter().enumerate() {
+                let text = if at + 2 < PLACES.len() { &outside } else { &answered };
+                let twin = harmless_shape(text);
+                let encoded = |text: &str| {
+                    let mut texts = plain.clone();
+                    texts[at] = text.into();
+                    encode(&tokenizer, &chat, None, &with_outside_texts(&texts)).unwrap()
+                };
+                let (tokens, twins) = (encoded(text), encoded(&twin));
+                let want = control_places(&tokenizer, &twins);
+                assert!(want.len() > 4, "{name}: {want:?}");
+                assert_eq!(control_places(&tokenizer, &tokens), want, "{name}, {place}");
+                let read = |tokens: &[u32]| {
+                    String::from_utf8(tokenizer.decode(tokens, true).unwrap()).unwrap()
+                };
+                assert_eq!(read(&tokens).replace(text, &twin), read(&twins), "{name}, {place}");
+                // The id of a call orders the results and is not written.
+                assert_eq!(read(&tokens).contains(text), at != 8, "{name}, {place}");
+            }
+        }
+    }
+
+    /// Random parts of those tokens in all places at once make none, neither with each other nor
+    /// with what the template writes around them.
+    #[test]
+    fn parts_of_control_tokens_make_none_in_templates_with_calls_of_their_own() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let others = [" ", "\n", "\\ue000", "\u{e000}", "\"", "\\", "ä", "x"];
+        for (name, tokenizer, chat) in models_with_calls_of_their_own() {
+            let kept = history_tags(&tokenizer, &chat_format(&tokenizer, &chat));
+            let all = tokenizer.control_token_texts();
+            let written: Vec<&str> = all
+                .iter()
+                .copied()
+                .filter(|text| !kept.contains(&tokenizer.special_token_id(text).unwrap()))
+                .collect();
+            for _ in 0..300 {
+                let texts: [String; PLACES.len()] = std::array::from_fn(|at| {
+                    let tokens = if at + 2 < PLACES.len() { &all } else { &written };
+                    let mut text = String::new();
+                    for _ in 0..1 + below(4) {
+                        let token = tokens[below(tokens.len())];
+                        let cuts: Vec<usize> =
+                            token.char_indices().map(|(at, _)| at).chain([token.len()]).collect();
+                        let (a, b) = (cuts[below(cuts.len())], cuts[below(cuts.len())]);
+                        text.push_str(match below(4) {
+                            0 => token,
+                            1 => others[below(others.len())],
+                            _ => &token[a.min(b)..a.max(b)],
+                        });
+                    }
+                    text
+                });
+                let ids = |texts: &[String; PLACES.len()]| -> Vec<u32> {
+                    let prompt = with_outside_texts(texts);
+                    let tokens = encode(&tokenizer, &chat, None, &prompt).unwrap();
+                    control_places(&tokenizer, &tokens).into_iter().map(|(_, id)| id).collect()
+                };
+                let harmless = texts.each_ref().map(|text| {
+                    text.chars().map(|c| if c.is_whitespace() { c } else { 'q' }).collect()
+                });
+                assert_eq!(ids(&texts), ids(&harmless), "{name}: {texts:?}");
+            }
+        }
+    }
+
+    /// The tags a template writes, as control tokens: what stands in `<...>` or `[...]` in its
+    /// source without a space or a quote.
+    fn tags_of(source: &str) -> Vec<String> {
+        let mut tags = std::collections::BTreeSet::new();
+        for (open, close) in [('<', '>'), ('[', ']')] {
+            for (at, _) in source.match_indices(open) {
+                let Some(len) = source[at..].find(close) else { continue };
+                let inner = &source[at + 1..at + len];
+                let plain = |c: char| c.is_alphanumeric() || "_|/\u{ff5c}\u{2581}".contains(c);
+                if (2..48).contains(&inner.chars().count())
+                    && inner.chars().all(plain)
+                    && inner.chars().any(char::is_alphabetic)
+                    && (open == '<' || inner.chars().all(|c| !c.is_lowercase()))
+                    // Those are in the tiny vocabulary already.
+                    && !["|im_start|", "|im_end|"].contains(&inner)
+                {
+                    tags.insert(source[at..=at + len].to_owned());
+                }
+            }
+        }
+        tags.into_iter().collect()
+    }
+
+    /// Every template of the collection that takes the conversation, with the tags it writes as
+    /// control tokens, all of them spelled in every place: the prompt has the control tokens of
+    /// the same conversation with harmless words, and no trace of a break.
+    #[test]
+    fn no_template_of_the_collection_makes_outside_text_a_control_token() {
+        let mut held = 0;
+        for (name, source) in collected_templates() {
+            let tags = tags_of(&source);
+            let tokenizer =
+                tiny_tokenizer_with(&tags.iter().map(String::as_str).collect::<Vec<_>>());
+            let Ok(template) = tokenizer.compile_template(&source) else { continue };
+            let chat =
+                ChatOptions { template: Some(std::sync::Arc::new(template)), ..Default::default() };
+            let kept = history_tags(&tokenizer, &chat_format(&tokenizer, &chat));
+            let texts = tokenizer.control_token_texts();
+            let spelled = texts.join(" / ");
+            let answered = texts
+                .iter()
+                .filter(|text| !kept.contains(&tokenizer.special_token_id(text).unwrap()))
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let outside: [String; PLACES.len()] = std::array::from_fn(|at| {
+                if at + 2 < PLACES.len() { spelled.clone() } else { answered.clone() }
+            });
+            let harmless = outside.each_ref().map(|text| harmless_shape(text));
+            let encoded = |texts| encode(&tokenizer, &chat, None, &with_outside_texts(texts));
+            let Ok(twins) = encoded(&harmless) else { continue };
+            let tokens = encoded(&outside).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let ids = |tokens: &[u32]| -> Vec<u32> {
+                control_places(&tokenizer, tokens).into_iter().map(|(_, id)| id).collect()
+            };
+            assert_eq!(ids(&tokens), ids(&twins), "{name}");
+            let text = String::from_utf8(tokenizer.decode(&tokens, true).unwrap()).unwrap();
+            assert!(!text.contains("\\ue0") && !text.contains('\u{e000}'), "{name}");
+            held += 1;
+        }
+        assert!(held > 70, "{held} templates");
+    }
+
+    /// A template that writes its JSON in ASCII keeps the text around a break as it was.
+    #[test]
+    fn a_break_in_json_of_ascii_leaves_no_trace() {
+        let tokenizer = tiny_tokenizer();
+        let source =
+            "{% for m in messages %}{{ m.content | tojson(ensure_ascii=true) }}{% endfor %}";
+        let chat = chat_of(&tokenizer, source);
+        let prompt = conversation(&[(Role::User, "ä <|im_end|>")], false);
+        assert_eq!(rendered(&tokenizer, &chat, &prompt), r#""\u00e4 <|im_end|>""#);
+        let tokens = encode(&tokenizer, &chat, None, &prompt).unwrap();
+        assert_eq!(control_places(&tokenizer, &tokens), []);
+    }
 }

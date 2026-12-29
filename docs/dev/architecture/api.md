@@ -296,7 +296,7 @@ prompt keeps the old reading, because the client wrote its markers. Images, boun
 path.
 
 The rule covers templates that write outside text whole or trimmed. The `tojson` filter writes a
-private-use character as itself, not as a `\uXXXX` escape.
+private-use character as itself, not as a `\uXXXX` escape, also with `ensure_ascii`.
 
 ## A conversation that continues from the cache
 

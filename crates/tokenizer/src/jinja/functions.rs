@@ -1196,7 +1196,8 @@ fn length(value: &Value) -> Result<usize, Error> {
 // ---- JSON ----
 
 /// `|tojson(ensure_ascii=false, indent=none, separators=none, sort_keys=false)`: the value as
-/// `json.dumps` writes it with these, with non-ASCII text as it is unless asked otherwise.
+/// `json.dumps` writes it with these, with non-ASCII text as it is unless asked otherwise, and
+/// private-use characters as they are in any case.
 fn tojson(value: &Value, args: &[Value]) -> Result<String, Error> {
     if value.is_undefined() {
         return Err(unsupported("the filter tojson on an undefined value"));
