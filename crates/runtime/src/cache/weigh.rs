@@ -310,8 +310,18 @@ impl Cache {
     /// Those of them that the cache booked itself: its checkpoints and its pages in RAM.
     fn own_bytes(&self, held: &Holding) -> u64 {
         let pages = held.pages * self.in_ram.as_ref().map_or(0, RamLevel::page_bytes);
-        let places = held.places.saturating_sub(u64::from(self.floor_places())) * self.bytes;
+        let floor = u64::from(self.floor_places());
+        let places = self.places_bytes(held.places.max(floor)) - self.places_bytes(floor);
         pages.saturating_sub(self.page_floor) + places
+    }
+
+    /// The bytes of the first `count` places as the books count them: whole chunks where places
+    /// share one. Counted one by one, a conversation's places were a part of a chunk more than
+    /// was kept for them, and the trim gave up one after another, which gives nothing back.
+    fn places_bytes(&self, count: u64) -> u64 {
+        let first = 0..u32::try_from(count).unwrap_or(u32::MAX).min(self.capacity);
+        let chunks = self.books.as_ref().and_then(|books| books.chunk_use(first));
+        self.held_by(chunks.as_ref(), count)
     }
 }
 

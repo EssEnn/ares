@@ -449,13 +449,36 @@ impl Cache {
         };
         let wanted = |rank: &CheckpointRank| self.anchors.wants(rank.hash);
         let anchor = |hash| turns.iter().any(|turn| turn.at == Some(hash));
+        // Memory that goes back does so by the chunk: the chunk goes whose best checkpoint is worth
+        // least, one after another. Those worth least of all lie anywhere, and a trim that took
+        // them gave up most of what there was before a chunk was empty.
+        let chunk_of =
+            (self.books.as_ref()).filter(|_| new.is_none()).and_then(PinnedRam::chunk_of_place);
+        let mut chunks: HashMap<usize, (bool, u64)> = HashMap::new();
+        if let Some(chunk_of) = &chunk_of {
+            let mut held: HashSet<u32> = self.places_in_use().collect();
+            for rank in &ranks {
+                let place = rank.checkpoint.0 as u32;
+                held.remove(&place);
+                let most = chunks.entry(chunk_of(place)).or_default();
+                *most = (*most).max((wanted(rank), worth(rank)));
+            }
+            // One that holds something else too does not go.
+            for place in held {
+                chunks.insert(chunk_of(place), (true, u64::MAX));
+            }
+        }
+        let chunk = |rank: &CheckpointRank| {
+            let chunk = chunk_of.as_ref().map(|chunk_of| chunk_of(rank.checkpoint.0 as u32));
+            chunk.map(|chunk| (chunks[&chunk], chunk))
+        };
         // The first of the least: the ranking's order among equals.
-        let (least, first) = (ranks.iter())
+        let ((_, least), first) = (ranks.iter())
             .filter(|rank| why != For::Trim || !self.anchors.landed.contains(&rank.hash))
             .filter(|rank| {
                 why != For::Free || (rank.aged && resumed != Some(rank.hash) && !anchor(rank.hash))
             })
-            .map(|rank| ((wanted(rank), worth(rank)), rank))
+            .map(|rank| ((chunk(rank), (wanted(rank), worth(rank))), rank))
             .min_by_key(|(least, _)| *least)?;
         let goes = match new {
             None => why != For::Free || !least.0,

@@ -86,6 +86,10 @@ last 64 steps had spared (#211), which counted neither far pages nor checkpoints
 - What the devices or the drive also hold goes at once.
 - What only RAM holds: with `--cache` it is written to the drive first and goes when written;
   without `--cache` it goes at once.
+- Where places are small, several lie in one chunk of locked memory (`PlaceChunks`), which goes back
+  only when none of them is in use. So a trim takes the chunk whose best checkpoint is worth least, and
+  all of that one, and a conversation's places count as whole chunks (`Cache::places_bytes`). Taken by
+  their own worth they lay in many chunks, and most of them went before any memory came back.
 - It stops at its floor. The floor keeps no far pages (#200): a conversation whose far pages
   went reads its history again, or from the drive with `--cache`. What that costs is in
   [`qwen4-35b.md`](../experiments/qwen4-35b.md).

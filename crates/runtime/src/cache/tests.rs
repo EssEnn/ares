@@ -1617,6 +1617,26 @@ fn the_conversation_of_483_gives_way_to_a_cold_prompt_on_a_slow_drive_alone() {
 }
 
 #[test]
+fn a_trim_gives_up_whole_chunks_and_no_checkpoint_in_vain() {
+    // Ten conversations: the floor's two places in a chunk of their own, then two chunks of four.
+    // Room for six is left. Three of the four worth least lie in the second chunk and one in the
+    // third: with those four gone the memory of none is free. The second chunk goes, and no more.
+    let mut f = Following::with("chunks", false, 16 * STATE);
+    let _places = f.ram.place_chunks(None, STATE, 16, 4 * STATE as usize);
+    let mut devices = Devices::default();
+    let texts: Vec<Vec<ChainHash>> = ([10, 10, 1, 1, 1, 3, 1, 5, 4, 3].into_iter().enumerate())
+        .map(|(i, pages)| f.turn(i as u32, pages))
+        .collect();
+    f.ram.want_experts(f.ram.limit() - 6 * STATE, 0);
+    f.trimmed(&mut devices);
+    let left = (texts.iter())
+        .filter(|text| f.cache.index.checkpoint(*text.last().unwrap()).is_some())
+        .count();
+    assert_eq!(left, 6);
+    assert_eq!(f.cache.places_held(), 6 * STATE);
+}
+
+#[test]
 fn a_conversation_pays_for_its_checkpoint_too() {
     // Six short texts beyond a floor of two places: a page of four rows and a checkpoint of four
     // pages each. The bytes of the pages alone made each of them look five times its worth.
