@@ -168,10 +168,6 @@ conversation comes back, and a short text is often one question and nothing afte
   spread over the prompt, and one that comes in is taken only where it spreads them better. Until then
   the last ones stayed. A wide step takes all its places before it runs, so only its last checkpoint
   before the prompt's last message counts as that one; the others are plain.
-- What a conversation goes on from (an anchor, an end, a root, the one before the last message) counts the
-  rows back to the last one of its kind, not to a plain one between them. Otherwise plain ones close
-  before a conversation's end made that end look worthless, it went first, and nothing was left to go
-  on from (made-up agents took 855 s in place of 763 s).
 - For a message longer than the spacing of checkpoints (a document with a question at its end) and for
   a plain text, "before the last message" is the last checkpoint at least
   `checkpoint_boundary_interval` before the prompt's end.

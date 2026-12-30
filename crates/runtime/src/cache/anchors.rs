@@ -446,8 +446,7 @@ impl Cache {
                     .max_by_key(|rank| (rank.position <= turn.parts_at, rank.position))
                     .map(|rank| rank.hash)
             });
-        // What a conversation goes on from is worth the rows back to the last one of its kind: the
-        // plain ones between them, which go before it, take nothing off that.
+        // What a conversation goes on from.
         let special = |rank: &CheckpointRank| {
             let hash = Some(rank.hash);
             rank.root
@@ -456,28 +455,13 @@ impl Cache {
                 || turns.iter().any(|turn| turn.at == hash || turn.from == hash)
                 || ends.iter().any(|(_, end)| *end == rank.hash)
         };
-        let without_plain = |rank: &CheckpointRank| {
-            let Some(turn) = turns.iter().find(|turn| rank.by == Some(turn.owner)) else {
-                return rank.rows_saved;
-            };
-            let before = (ranks.iter())
-                .filter(|other| other.position < rank.position && special(other))
-                .filter(|other| other.by == rank.by || turn.from == Some(other.hash))
-                .map(|other| other.position)
-                .max();
-            rank.rows_saved.max(rank.position - before.unwrap_or(0))
-        };
         let page = u64::from(self.cells_per_page);
         let worth = |rank: &CheckpointRank| {
             let hash = Some(rank.hash);
-            let saved = match special(rank) {
-                true => without_plain(rank),
-                false => rank.rows_saved,
-            };
             // What comes back does in the time of about a page of rows.
             let rows = match self.comes_back(rank) {
-                true => saved.min(page),
-                false => saved,
+                true => rank.rows_saved.min(page),
+                false => rank.rows_saved,
             };
             let older = (1 + self.started_since(rank.last_used)).pow(2);
             let anchor = turns.iter().filter(|turn| turn.at == hash).map(is_newest).max();
