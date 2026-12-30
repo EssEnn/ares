@@ -361,15 +361,39 @@ English documents and Rust code. Builds in turn, nothing else running, load 2 to
   dev/0.2 and the next one replayed 896 rows. The K and V of a longer prompt take that room.
 - **What the places cost:** about three of 63 MiB. The cold prompts are within the spread of the runs, on
   average 1 to 3 % behind at 100 000 tokens.
+- **What a conversation that stays costs the next prompt.** The table is of the first version of the
+  branch. After the fixes of its review, `--ram 12G --context 131072`, load 2 to 3, A B A B on two sets of
+  texts, dev/0.2 against the branch. The unrelated prompt is up to 9 % slower on the second set:
+
+  | Prompt | First set | | Second set | |
+  | --- | ---: | ---: | ---: | ---: |
+  | cold, 116 780 and 130 087 tokens | 27.9, 29.0 s | 28.2, 29.3 s | 29.8, 30.0 s | 30.1, 31.7 s |
+  | half of it cached, 115 724 and 127 426 | 29.7, 29.6 s | 22.5, 22.2 s | 33.5, 32.9 s | 18.2, 19.1 s |
+  | unrelated, 116 093 and 115 836 | 32.1, 30.9 s | 31.5, 32.5 s | 30.2, 30.2 s | 32.1, 33.6 s |
+
+  In a trace of the second set, the prompt takes the last pages of the text before it from a pool of
+  131 072 cells, and with them the one checkpoint dev/0.2 had: nothing is left to resume, and all goes to
+  the experts. On the branch checkpoints inside the two earlier texts are left, and with them 0.93 GiB
+  of K and V, which the weighing of 2026-12-24 keeps (163 840 cells, 43 s to read again). Without the
+  places beyond three in those texts the prompt took as long (32.6 s against 32.7 s).
 - **What was tried.** Weighed only for the steps a prompt still takes, 26 places (1.7 GB) stayed and the
   unrelated prompt took 80.8 s against 75.6 s. At odds of 1/16 for a turn that parts inside a prompt one or
   two places stayed by the drive's last reads; one lies near the middle, and a prompt that shares
   exactly half may just miss it.
 
-Made-up histories, rows replayed and seconds by the test's prices, dev/0.2 against the branch:
+Made-up histories by the test's prices, dev/0.2 against the branch. Agents of seeds 0..2000, seconds without a
+drive by their slots:
 
-| | dev/0.2 | Branch |
-| --- | ---: | ---: |
-| Agents, seeds 0..60: seconds without a drive | 794.5 | 761.6 |
-| Agents, rows replayed | 72 282 | 57 810 |
-| Others, seeds 0..200, rows replayed | 233 844 | 183 809 |
+| | dev/0.2 | Branch | |
+| --- | ---: | ---: | ---: |
+| 1 slot | 2 847 | 1 842 | -35 % |
+| 2 slots | 3 254 | 2 298 | -29 % |
+| 3 slots | 5 354 | 3 730 | -30 % |
+| 4 slots | 11 308 | 7 724 | -32 % |
+| all | 22 762 | 15 593 | -31 % |
+
+- **The first version of the branch** was 8 % slower in 4 slots and gained nothing over all. The weighing counted the
+  checkpoints of kept conversations as if they lay side by side; they lay in more chunks of locked memory,
+  and the trim, which gives chunks up whole, took the ends of some. A sum over slots of 60 seeds had hidden it.
+- With places in chunks of their own, as on the 35B on one card (seeds 600..1000), the branch takes 21 % less.
+- Other histories without a drive, seeds 3000..3400: 404 270 rows replayed on dev/0.2, 293 343 on the branch.
