@@ -77,8 +77,7 @@ long one then finds K and V of that half and no checkpoint in it, and replays al
 long as reading it. So a prompt that runs gets places beyond the floor's, by the same price as a
 conversation: `n` of them spread over `rows` rows leave `rows / (2 (n + 1))` to replay on average
 for a prompt that parts anywhere, so the n-th spares `rows / (2 n (n + 1))`, times the pace of
-prompts, times 1/16 for how likely a turn parts inside a prompt and not after it (the share of a plain
-checkpoint, [`sequence-state.md`](sequence-state.md)). It is there where that is more than the experts in
+prompts, times 1/8 for how likely a turn parts inside a prompt and not after it (chosen by hand). It is there where that is more than the experts in
 its bytes spare, a whole prompt of this length read beside it included, since it outlasts this one. None is closer to the next than `checkpoint_prompt_interval`. The first weighing with a
 price is after the first wide step after a load, which measures the pace and the tier. The tier
 gives the room at once (`Conductor::keep_the_floor`), not at the end of its next step, as a prompt has few. Once the request

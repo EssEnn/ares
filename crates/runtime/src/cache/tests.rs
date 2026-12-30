@@ -1658,9 +1658,9 @@ fn a_long_prompt_gets_places_inside_it_that_spare_more_than_the_experts() {
         f.ram.kept().own / STATE
     };
     assert_eq!(places(12_000, 3.0), 0, "closer than checkpoints are taken");
-    assert_eq!(places(100_000, 3.0), 2);
-    assert_eq!(places(1_046_603, 3.0), 2);
-    assert_eq!(places(1_046_603, 7.0), 4, "a fast drive");
+    assert_eq!(places(100_000, 3.0), 3);
+    assert_eq!(places(1_046_603, 3.0), 3);
+    assert_eq!(places(1_046_603, 7.0), 6, "a fast drive");
     assert_eq!(places(1_046_603, 0.1), 0, "a slow drive");
 }
 

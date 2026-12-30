@@ -81,9 +81,10 @@ pub(crate) struct Running {
     pub step_rows: f64,
 }
 
-/// How likely the next turn parts inside a prompt and not after it: the share of a plain
-/// checkpoint beside the others ([`super::anchors`]).
-const PARTS_INSIDE: f64 = 1.0 / 16.0;
+/// How likely the next turn parts inside a prompt and not after it (an agent that cuts an old tool
+/// result, another question on a part of a document). Chosen by hand: with 1/8 a prompt of the 35B
+/// has three places inside it on a drive of 1.8 GB/s, with 1/16 one or two by the drive's last reads.
+const PARTS_INSIDE: f64 = 1.0 / 8.0;
 
 /// The conversations kept above the tier, as they were weighed last.
 #[derive(Debug, Default)]

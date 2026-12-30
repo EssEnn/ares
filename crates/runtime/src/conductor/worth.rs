@@ -55,7 +55,7 @@ impl Conductor {
             .map(|a| {
                 let step_rows = f64::from(self.max_rows.max(1));
                 let left = f64::from(a.prefill_left()) / step_rows;
-                let said = (a.cells.len() as u64).saturating_sub(a.prompt_len.into());
+                let said = a.cells.len().saturating_sub(a.prompt_len.into());
                 Running {
                     owner: a.owner,
                     reads: a.prefill_left() > 0,
