@@ -363,7 +363,7 @@ English documents and Rust code. Builds in turn, nothing else running, load 2 to
   average 1 to 3 % behind at 100 000 tokens.
 - **What a conversation that stays costs the next prompt.** The table is of the first version of the
   branch. After the fixes of its review, `--ram 12G --context 131072`, load 2 to 3, A B A B on two sets of
-  texts, dev/0.2 against the branch. The unrelated prompt is up to 9 % slower on the second set:
+  texts, dev/0.2 against the branch. The unrelated prompt is 9 % slower on the second set on average, 11 % at worst:
 
   | Prompt | First set | | Second set | |
   | --- | ---: | ---: | ---: | ---: |
@@ -377,7 +377,7 @@ English documents and Rust code. Builds in turn, nothing else running, load 2 to
   In a trace of the second set, the prompt takes the last pages of the text before it from a pool of
   131 072 cells, and with them the one checkpoint dev/0.2 had: nothing is left to resume, and all goes to
   the experts. On the branch checkpoints inside the two earlier texts are left, and with them 0.93 GiB
-  of K and V, which the weighing of 2026-12-24 keeps (163 840 cells, 43 s to read again). Without the
+  of K and V, which the weighing of 2026-12-24 keeps. Without the
   places beyond three in those texts the prompt took as long (32.6 s against 32.7 s).
 - **What was tried.** Weighed only for the steps a prompt still takes, 26 places (1.7 GB) stayed and the
   unrelated prompt took 80.8 s against 75.6 s. At odds of 1/16 for a turn that parts inside a prompt one or
@@ -398,5 +398,7 @@ drive by their slots:
 - **The first version of the branch** was 8 % slower in 4 slots and gained nothing over all. The weighing counted the
   checkpoints of kept conversations as if they lay side by side; they lay in more chunks of locked memory,
   and the trim, which gives chunks up whole, took the ends of some. A sum over slots of 60 seeds had hidden it.
-- With places in chunks of their own, as on the 35B on one card (seeds 600..1000), the branch takes 21 % less.
-- Other histories without a drive, seeds 3000..3400: 404 270 rows replayed on dev/0.2, 293 343 on the branch.
+- That is where places share chunks, four to one. With places in chunks of their own, as on the 35B on one card, the branch
+  takes 21 to 22 % less (seeds 600..1000 and 5000..5800), and the first version was not slower in 4 slots.
+- Other histories without a drive, seeds 3000..3400: 404 270 rows replayed on dev/0.2, 293 343 on the branch,
+  with four places to a chunk; with one, 2 % fewer (seeds 5000..7000).
