@@ -1088,20 +1088,6 @@ impl<B: MixtureGpu> Flow<B> {
         }
     }
 
-    /// The tier of experts says what its slots in RAM spare: every [`TELL_WORTH_EVERY`] steps, and
-    /// until it has something to say at each. The first step of a load knows nothing of the experts
-    /// yet, and with the next look 64 steps later the first prompts, of a few wide steps each, were
-    /// read before anything could be weighed (#483).
-    fn tell_worth(&self, worth: impl FnOnce() -> Option<ExpertsWorth>) {
-        if self.worth_steps.fetch_add(1, Ordering::AcqRel) + 1 < TELL_WORTH_EVERY {
-            return;
-        }
-        if let Some(worth) = worth() {
-            self.worth_steps.store(0, Ordering::Release);
-            self.ram.set_experts_worth(Some(worth));
-        }
-    }
-
     /// A part has ended its step on the device: the last of them ends it for
     /// the store, unless it only drafted (`store` false).
     pub(super) fn finish(&self, store: bool) -> Result<(), ModelError> {
@@ -1122,7 +1108,7 @@ impl<B: MixtureGpu> Flow<B> {
                 }
                 feed.end_step()?;
                 // The prompt cache weighs its conversations against it (`cache/weigh.rs`).
-                self.tell_worth(|| feed.store.ram_worth());
+                tell_worth(&self.worth_steps, &self.ram, || feed.store.ram_worth());
                 // What the tier gave up at the end of this step is unlocked
                 // here, where every device has ended the step and none has
                 // begun the next.
@@ -1648,6 +1634,20 @@ pub(super) fn wide_wait_us(wide: &WideStats) -> u64 {
     (wide.compute_wait + wide.bring_wait + wide.round_wait).as_micros() as u64
 }
 
+/// The tier of experts says what its slots in RAM spare: every [`TELL_WORTH_EVERY`] steps, and
+/// until it has something to say at each. The first step of a load knows nothing of the experts
+/// yet, and with the next look 64 steps later the first prompts, of a few wide steps each, were
+/// read before anything could be weighed (#483). `steps`: those since it said something last.
+fn tell_worth(steps: &AtomicUsize, ram: &PinnedRam, worth: impl FnOnce() -> Option<ExpertsWorth>) {
+    if steps.fetch_add(1, Ordering::AcqRel) + 1 < TELL_WORTH_EVERY {
+        return;
+    }
+    if let Some(worth) = worth() {
+        steps.store(0, Ordering::Release);
+        ram.set_experts_worth(Some(worth));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1689,6 +1689,20 @@ mod tests {
         let whole = Served { split: false, ..now };
         let line = profile_line(4, 40, host, (0, ms(0)), whole, whole);
         assert!(line.starts_with("the mixture: 2.00 ms a step launching, "), "{line}");
+    }
+
+    /// A tier that knows nothing yet is asked again at the next step, not 64 steps later (#483).
+    #[test]
+    fn the_tier_is_asked_at_each_step_until_it_says_what_its_slots_spare() {
+        let (steps, ram) = (AtomicUsize::new(TELL_WORTH_EVERY - 1), PinnedRam::new(1 << 20));
+        let mut asked = Vec::new();
+        for step in 0..2 * TELL_WORTH_EVERY {
+            tell_worth(&steps, &ram, || {
+                asked.push(step);
+                (step >= 3).then(|| ExpertsWorth { slots: [(1 << 20, 1.0)].into(), drive: 1.0 })
+            });
+        }
+        assert_eq!(asked, [0, 1, 2, 3, 3 + TELL_WORTH_EVERY]);
     }
 
     #[test]
