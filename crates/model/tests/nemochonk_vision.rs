@@ -3,14 +3,25 @@
 //! reference pass on a small made-up projector. Nothing here needs a file or a
 //! device.
 
+use std::sync::Arc;
+
+use ares_core::GgmlType;
 use ares_gguf::{Gguf, GgufBuilder};
 use ares_model::nemochonk::vision::config::{ARCHITECTURE, Config, PROJECTOR_TYPE};
 use ares_model::nemochonk::vision::image::{
     IMG_BREAK, IMG_END, Order, Row, normalize, patch_rows, resize, target_size,
+    target_size_with_limit,
+};
+use ares_model::nemochonk::vision::plan::{
+    MatrixTypes, Plan, ScratchPlan, UnitKind, merger_device_type,
+};
+use ares_model::nemochonk::vision::projector::{
+    DEFAULT_MAX_CELLS, Projector, max_prompt_rows, resized,
 };
 use ares_model::nemochonk::vision::reference::{Arithmetic, Reference, Rows, Stage};
 use ares_model::nemochonk::vision::synthetic::{Shape, Synthetic};
 use ares_model::nemochonk::vision::weights::Weights;
+use ares_runtime::Pixels;
 use ares_testing::temp::TempDir;
 
 /// A GGUF of made-up bytes, in a directory of its own that goes with it.
@@ -890,4 +901,420 @@ fn the_made_up_projector_matches_llama_cpp_in_fork_cpu_mode() {
             worst.1
         );
     }
+}
+
+/// The kind is told from the metadata, and the kind of the two others is unchanged.
+#[test]
+fn the_kind_of_a_pixtral_projector_is_read_from_its_type() {
+    let gguf = open(Synthetic::small(1).bytes());
+    assert_eq!(ares_model::vision::kind_of(&gguf), Ok(ares_model::vision::Kind::Pixtral));
+    let kind = ares_model::vision::Kind::Pixtral;
+    assert_eq!(kind.name(), PROJECTOR_TYPE);
+    assert_eq!(kind.default_max_rows(), DEFAULT_MAX_CELLS);
+    assert_eq!(kind.min_rows(), 1);
+    let qwen = ares_model::synthetic::qwen3vl::Synthetic::small(1).bytes();
+    assert_eq!(ares_model::vision::kind_of(&open(qwen)), Ok(ares_model::vision::Kind::Qwen3vl));
+    let glimmer = ares_model::muse_glimmer::vision::synthetic::Synthetic::small(1).bytes();
+    assert_eq!(
+        ares_model::vision::kind_of(&open(glimmer)),
+        Ok(ares_model::vision::Kind::MuseGlimmer)
+    );
+}
+
+/// The size rule at a limit of cells cuts a larger picture to that many cells, as llama.cpp's
+/// `calc_size_preserved_ratio` and `limit_long_edge` do; the default of 3025 cells leaves
+/// 1540 x 1540 as it is.
+#[test]
+fn the_size_rule_keeps_to_the_limit_of_cells() {
+    let c = real();
+    assert_eq!(target_size(&c, 1540, 1540).unwrap(), (1540, 1540));
+    assert_eq!(target_size_with_limit(&c, 256, 1540, 1540).unwrap(), (448, 448));
+    assert_eq!(target_size_with_limit(&c, 100, 1540, 1540).unwrap(), (280, 280));
+    let s = Config::from_gguf(&open(Synthetic::small(1).bytes())).unwrap();
+    assert_eq!(target_size_with_limit(&s, 4, 36, 36).unwrap(), (12, 12));
+    assert_eq!(target_size_with_limit(&s, 1, 36, 36).unwrap(), (6, 6));
+}
+
+/// The units of the made-up projector on both backends: the stem, the blocks and the adapter's
+/// matrices, each tensor aligned, inside its unit and apart, the slot the largest unit, the
+/// patch matrix padded to the backend's step, and the scratch regions apart.
+#[test]
+fn the_plan_and_scratch_of_the_made_up_projector_are_laid_out() {
+    let gguf = open(Synthetic::small(7).bytes());
+    let c = Config::from_gguf(&gguf).unwrap();
+    let w = Weights::load(&gguf, &c).unwrap();
+    let types = MatrixTypes::of(&w);
+    for (layout, step) in [
+        (ares_model::qwen3vl::Layout::of::<ares_gpu::Cuda>(), 32usize),
+        (ares_model::qwen3vl::Layout::of::<ares_gpu::Vulkan>(), 64usize),
+    ] {
+        let block_in = 32usize.next_multiple_of(step);
+        let down_in = 44usize.next_multiple_of(step);
+        let plan = Plan::new(&c, &types, &layout).unwrap();
+        assert_eq!(plan.patch_inputs() as usize, 27usize.next_multiple_of(step));
+        let units = plan.units();
+        assert_eq!(units.len(), 1 + c.n_layer + 3);
+        assert!(matches!(units[0].kind, UnitKind::Stem(_)));
+        for (l, unit) in units[1..=c.n_layer].iter().enumerate() {
+            let UnitKind::Block(i, b) = &unit.kind else { panic!("block {l}") };
+            assert_eq!(*i, l);
+            assert_eq!(
+                (b.q.n_in, b.k.n_in, b.v.n_in, b.out.n_in),
+                (block_in as u32, block_in as u32, block_in as u32, block_in as u32)
+            );
+            assert_eq!((b.gate.n_in, b.up.n_in), (block_in as u32, block_in as u32));
+            assert_eq!(b.down.n_in as usize, down_in);
+            assert_eq!(b.q.n_out, 32);
+            assert_eq!((b.gate.n_out, b.down.n_in), (44, down_in as u32));
+        }
+        assert_eq!(plan.down_inputs() as usize, down_in);
+        assert_eq!(plan.merger_inputs() as usize, 128usize.next_multiple_of(step));
+        assert_eq!(plan.merger_out_inputs() as usize, block_in);
+        assert_eq!(plan.gelu_inputs() as usize, 26usize.next_multiple_of(step));
+        let mut end = 0;
+        for unit in units {
+            assert_eq!(unit.at % 4096, 0);
+            assert!(unit.at >= end, "units overlap");
+            end = unit.at + unit.bytes;
+            assert!(unit.bytes <= plan.slot_bytes());
+        }
+        assert_eq!(plan.image_bytes(), end.next_multiple_of(4096));
+        let scratch = ScratchPlan::new(&c, &plan, &layout, 36, 41);
+        assert_eq!((scratch.max_cells, scratch.max_prompt_rows), (36, 41));
+        let regions = [
+            &scratch.x,
+            &scratch.heads,
+            &scratch.attended,
+            &scratch.act,
+            &scratch.wide,
+            &scratch.act_ff,
+            &scratch.y,
+            &scratch.places,
+            &scratch.gather,
+            &scratch.row_index,
+        ];
+        for (i, a) in regions.iter().enumerate() {
+            assert_eq!(a.start % 256, 0);
+            assert!(a.end <= scratch.bytes);
+            assert!(regions[i + 1..].iter().all(|b| b.end <= a.start || b.start >= a.end));
+        }
+        let smaller = ScratchPlan::new(&c, &plan, &layout, 4, 5);
+        assert!(scratch.bytes > smaller.bytes);
+    }
+}
+
+/// The weights written into a unit: the patch matrix with zero columns after 27 values, the
+/// matrices as the file holds them, the merger's columns in the device's order (`s * 32 + c`),
+/// and the zero bias and break row as the file has them.
+#[test]
+fn the_written_units_put_the_patch_matrix_and_merger_where_the_device_reads_them() {
+    let gguf = open(Synthetic::small(7).bytes());
+    let c = Config::from_gguf(&gguf).unwrap();
+    let w = Weights::load(&gguf, &c).unwrap();
+    let layout = ares_model::qwen3vl::Layout::of::<ares_gpu::Cuda>();
+    let plan = Plan::new(&c, &MatrixTypes::of(&w), &layout).unwrap();
+    let units = plan.units();
+    let mut bytes = vec![0u8; units[0].bytes as usize];
+    plan.write_unit(&c, &w, &units[0], &mut bytes);
+    let UnitKind::Stem(s) = &units[0].kind else { panic!("stem") };
+    let patch = &bytes[s.patch.at as usize..(s.patch.at + s.patch.bytes()) as usize];
+    let row = s.patch.n_in as usize;
+    for r in 0..c.n_embd {
+        let values: Vec<f32> = patch[r * row * 4..(r * row + 27) * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        assert_eq!(values, w.patch[r * 27..(r + 1) * 27]);
+        assert!(patch[(r * row + 27) * 4..(r + 1) * row * 4].iter().all(|b| *b == 0));
+    }
+    let pre = s.pre_ln.unwrap() as usize;
+    let pre: Vec<f32> = bytes[pre..pre + 4 * 32]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    assert_eq!(pre, w.pre_ln.clone().unwrap());
+
+    let adapter: Vec<_> = units.iter().filter(|u| matches!(u.kind, UnitKind::Adapter(_))).collect();
+    assert_eq!(adapter.len(), 3);
+    let UnitKind::Adapter(merger) = &adapter[0].kind else { panic!("merger") };
+    assert_eq!((merger.stage, merger.rows.clone()), (0, 0..32));
+    assert!(merger.post_ln.is_none(), "the synthetic file has no post_ln");
+    assert!(merger.input_norm.is_some());
+    let mut bytes = vec![0u8; adapter[0].bytes as usize];
+    plan.write_unit(&c, &w, adapter[0], &mut bytes);
+    let row = merger.matrix.row_bytes() as usize;
+    let m = &bytes[merger.matrix.at as usize..(merger.matrix.at + merger.matrix.bytes()) as usize];
+    let src = w.patch_merger.decode();
+    for r in 0..c.n_embd {
+        let got: Vec<f32> = m[r * row..(r + 1) * row]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        for patch in 0..4 {
+            for ch in 0..c.n_embd {
+                assert_eq!(
+                    got[patch * c.n_embd + ch],
+                    src[r * 4 * c.n_embd + ch * 4 + patch],
+                    "row {r} patch {patch} channel {ch}"
+                );
+            }
+        }
+    }
+    let input_norm = merger.input_norm.unwrap() as usize;
+    let input_norm: Vec<f32> = bytes[input_norm..input_norm + 4 * 32]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    assert_eq!(input_norm, w.input_norm);
+    assert_eq!(merger_device_type(GgmlType::Q4_1), GgmlType::F16);
+    assert_eq!(merger_device_type(GgmlType::BF16), GgmlType::BF16);
+
+    let UnitKind::Adapter(mm1) = &adapter[1].kind else { panic!("mm.1") };
+    assert_eq!((mm1.stage, mm1.rows.clone()), (1, 0..26));
+    let mut bytes = vec![0xFFu8; adapter[1].bytes as usize];
+    plan.write_unit(&c, &w, adapter[1], &mut bytes);
+    let zero = mm1.zero_bias.unwrap() as usize;
+    assert!(bytes[zero..zero + 4 * 26].iter().all(|b| *b == 0), "zero bias");
+
+    let UnitKind::Adapter(mm2) = &adapter[2].kind else { panic!("mm.2") };
+    assert_eq!((mm2.stage, mm2.rows.clone()), (2, 0..20));
+    let mut bytes = vec![0u8; adapter[2].bytes as usize];
+    plan.write_unit(&c, &w, adapter[2], &mut bytes);
+    let brk = mm2.img_break.unwrap() as usize;
+    let brk: Vec<f32> = bytes[brk..brk + 4 * 20]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    assert_eq!(brk, w.img_break);
+}
+
+/// A resize that goes over several threads gives every line what it gives alone: a line of the
+/// result depends on four lines of the picture, so a strip of the picture around it has it too.
+#[test]
+fn a_large_resize_is_the_same_line_by_line() {
+    use ares_model::nemochonk::vision::image::resize;
+    let (w, h) = (701usize, 1000usize);
+    let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 7919 % 256) as u8).collect();
+    // Twice as high, so that line `2 y` lies at `y - 0.25` in every strip.
+    let whole = resize(&rgb, w, h, 728, 2 * h);
+    for y in [0usize, 100, 499, 996] {
+        let strip = resize(&rgb[y * w * 3..(y + 4) * w * 3], w, 4, 728, 8);
+        let line = 728 * 3;
+        // Lines 3 and 4 of the strip read its four lines only.
+        for at in [3, 4] {
+            let (a, b) = (&whole[(2 * y + at) * line..][..line], &strip[at * line..][..line]);
+            assert_eq!(a, b, "line {}", 2 * y + at);
+        }
+    }
+}
+
+/// The projector as a model serves it: the default limit of cells, the grid, the image's rows
+/// with breaks, its name, and the VRAM and page-locked RAM of its two homes.
+#[test]
+fn the_projector_prepares_an_image_with_its_breaks_and_names_it() {
+    let dir = TempDir::new("nemochonk-projector");
+    let path = dir.file("mmproj.gguf", &Synthetic::small(6).bytes());
+    let layout = ares_model::qwen3vl::Layout::of::<ares_gpu::Cuda>();
+    let projector = Projector::open(
+        Gguf::open(&path).unwrap(),
+        DEFAULT_MAX_CELLS,
+        ares_model::qwen3vl::Home::Ram,
+        layout,
+    )
+    .unwrap();
+    // The synthetic projector's longest side is 36 pixels (6 cells of 6): 36 cells at most.
+    assert_eq!((projector.max_cells(), projector.max_rows()), (36, 41));
+    assert_eq!(projector.max_rows(), max_prompt_rows(36, 6));
+    assert_eq!(projector.n_out(), 20);
+    assert_eq!(projector.units(), 1 + 2 + 3);
+    assert_eq!(projector.grid(40, 40).unwrap(), (6, 6));
+    assert_eq!(projector.grid(12, 12).unwrap(), (2, 2));
+    let rgb = Arc::new((0..12 * 12 * 3).map(|i| (i * 7 % 251) as u8).collect::<Vec<u8>>());
+    let image = projector.prepare(&rgb, 12, 12).unwrap();
+    assert_eq!((image.width, image.height, image.nx, image.ny), (12, 12, 2, 2));
+    assert_eq!(image.rows(), 5, "two lines of two cells and one break row");
+    assert!(image.breaks);
+    // It is kept as it came and shared, and resized for the tower.
+    let Pixels::Source { width: 12, height: 12, rgb: kept } = &image.pixels else {
+        panic!("{:?}", image.pixels)
+    };
+    assert!(Arc::ptr_eq(kept, &rgb));
+    let floats: Vec<f32> = rgb.iter().map(|v| f32::from(*v) / 255.0).collect();
+    assert_eq!(resized(&image).unwrap(), floats);
+    assert_eq!(image.positions, ares_runtime::ImagePositions::Sequential);
+    let again = projector.prepare(&rgb, 12, 12).unwrap();
+    assert_eq!(again.name, image.name);
+    // A larger picture is resized to the grid and named by its resized pixels.
+    let big = Arc::new((0..40 * 30 * 3).map(|i| (i * 13 % 251) as u8).collect::<Vec<u8>>());
+    let smaller = projector.prepare(&big, 40, 30).unwrap();
+    assert_eq!((smaller.width, smaller.height, smaller.nx, smaller.ny), (36, 30, 6, 5));
+    assert_eq!(smaller.rows(), 6 * 5 + 4);
+    // The resized pixels are the resize's own values, unrounded and past 0 and 1 where the
+    // filter overshoots.
+    let pixels = resized(&smaller).unwrap();
+    assert_eq!(pixels, ares_model::nemochonk::vision::image::resize(&big, 40, 30, 36, 30));
+    assert!(pixels.iter().any(|v| *v < 0.0) && pixels.iter().any(|v| *v > 1.0));
+    assert_ne!(smaller.name, image.name);
+    // One that shrinks to less than its own bytes is kept resized.
+    let large = Arc::new(vec![90u8; 200 * 200 * 3]);
+    let kept = projector.prepare(&large, 200, 200).unwrap();
+    assert_eq!((kept.width, kept.height), (36, 36));
+    assert!(matches!(&kept.pixels, Pixels::Floats(values) if values.len() == 36 * 36 * 3));
+    assert_eq!(kept.pixels.bytes(), 36 * 36 * 12);
+    assert!(projector.prepare(&Arc::new(rgb[1..].to_vec()), 12, 12).is_err());
+    // A limit below the longest side cuts the grid to that many cells.
+    let small =
+        Projector::open(Gguf::open(&path).unwrap(), 4, ares_model::qwen3vl::Home::Ram, layout)
+            .unwrap();
+    assert_eq!((small.max_cells(), small.max_rows()), (4, 7));
+    assert_eq!(small.grid(40, 40).unwrap(), (2, 2));
+    // The name covers the size the limit gives, and the sides of a picture whose bytes do not
+    // tell them.
+    assert_ne!(small.prepare(&big, 40, 30).unwrap().name, smaller.name);
+    let gray = Arc::new(vec![90u8; 12 * 18 * 3]);
+    let (wide, high) = (projector.prepare(&gray, 18, 12), projector.prepare(&gray, 12, 18));
+    assert_ne!(wide.unwrap().name, high.unwrap().name);
+
+    let scratch = projector.scratch_plan();
+    let ram = projector;
+    assert_eq!(ram.pinned_bytes(), ram.plan().image_bytes());
+    assert_eq!(ram.vram_bytes(), 2 * ram.plan().slot_bytes() + scratch.bytes);
+    let vram = Projector::open(
+        Gguf::open(&path).unwrap(),
+        DEFAULT_MAX_CELLS,
+        ares_model::qwen3vl::Home::Vram,
+        layout,
+    )
+    .unwrap();
+    assert_eq!(vram.pinned_bytes(), 0);
+    assert_eq!(vram.vram_bytes(), vram.plan().image_bytes() + scratch.bytes);
+}
+
+/// The CPU twins of the tower's own kernels (`ares_testing::tower`): the RMS norm and the
+/// gate match the reference's stages of block 0, the rotation matches its rotated query and
+/// key and its values, and the padding columns are zero.
+#[test]
+fn the_cpu_twins_of_the_missing_kernels_match_the_reference() {
+    use ares_testing::tower::{gate_f16_values, rms_norm_f16_values, rotate_2d_values};
+    let gguf = open(Synthetic::small(7).bytes());
+    let c = Config::from_gguf(&gguf).unwrap();
+    let w = Weights::load(&gguf, &c).unwrap();
+    let r = Reference::new(&c, &w);
+    let p = pixels(12, 12, 5); // 4 x 4 patches of 3 x 3: 2 x 2 merged cells
+    let (stages, _) = trace(&r, &p, 12, 12);
+    let (e, ff) = (c.n_embd, c.n_ff);
+    let (n, n_pad) = (16usize, e + 8);
+
+    let close = |got: &[f32], want: &[f32], what: &str| {
+        let top = want.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        for (i, (a, b)) in got.iter().zip(want).enumerate() {
+            assert!(
+                (*a - *b).abs() <= top * 1e-4 + 1e-5,
+                "{what} {i}: {a} against {b} (top {top})"
+            );
+        }
+    };
+
+    // ln1 of block 0: RMS norm of PreNorm, rows of n_embd with padding zero.
+    let pre = stage(&stages, Stage::PreNorm);
+    let normed = rms_norm_f16_values(pre, &w.blocks[0].ln1, e, n_pad, n, c.eps);
+    let want = stage(&stages, Stage::Ln1(0));
+    for row in 0..n {
+        let got = &normed[row * n_pad..row * n_pad + e];
+        close(got, &want[row * e..(row + 1) * e], "rms norm");
+        assert!(normed[row * n_pad + e..(row + 1) * n_pad].iter().all(|v| *v == 0.0));
+    }
+    // In place: the same values when the padding is none.
+    let exact = rms_norm_f16_values(pre, &w.blocks[0].ln1, e, e, n, c.eps);
+    close(&exact[..n * e], want, "rms norm exact");
+
+    // Hidden of block 0: silu(gate) * up of two products of Ln2, rows of n_ff with padding zero.
+    let ln2 = stage(&stages, Stage::Ln2(0));
+    let gate = ares_model::reference::matmul(1, &w.blocks[0].gate, ln2, n);
+    let up = ares_model::reference::matmul(1, &w.blocks[0].up, ln2, n);
+    let hidden_pad = ff + 8;
+    let hidden = gate_f16_values(&gate, &up, ff, hidden_pad, n);
+    let want = stage(&stages, Stage::Hidden(0));
+    for row in 0..n {
+        close(
+            &hidden[row * hidden_pad..row * hidden_pad + ff],
+            &want[row * ff..(row + 1) * ff],
+            "gate",
+        );
+        assert!(hidden[row * hidden_pad + ff..(row + 1) * hidden_pad].iter().all(|v| *v == 0.0));
+    }
+    assert_eq!(hidden, gate_f16_values(&gate, &up, ff, hidden_pad, n));
+
+    // Rotation of block 0: q, k, v products of Ln1, rotated by the patch's place.
+    let ln1 = stage(&stages, Stage::Ln1(0));
+    let q = ares_model::reference::matmul(1, &w.blocks[0].q, ln1, n);
+    let k = ares_model::reference::matmul(1, &w.blocks[0].k, ln1, n);
+    let v = ares_model::reference::matmul(1, &w.blocks[0].v, ln1, n);
+    let planes: Vec<f32> = q.iter().chain(&k).chain(&v).copied().collect();
+    let (_, order) = patch_rows(&c, &pixels(12, 12, 5), 12, 12).unwrap();
+    assert_eq!(order.places.len(), n);
+    let (d, n_head) = (c.head_dim(), c.n_head);
+    let step = c.rope_base.powf(-2.0 / (d / 2) as f32);
+    let odd = c.rope_base.powf(-2.0 / d as f32);
+    let heads = rotate_2d_values(&planes, &order.places, n_head, d, n, 0, n, step, odd);
+    let pitch = d.next_multiple_of(16);
+    for (part, which) in
+        [(0, Stage::QueryRotated(0)), (1, Stage::KeyRotated(0)), (2, Stage::Value(0))]
+    {
+        let want = stage(&stages, which);
+        for p in 0..n {
+            for head in 0..n_head {
+                let at = ((part * n_head + head) * n + p) * pitch;
+                let want_row = &want[p * e + head * d..p * e + (head + 1) * d];
+                close(&heads[at..at + d], want_row, "rotation");
+                assert!(heads[at + d..at + pitch].iter().all(|v| *v == 0.0), "rotation padding");
+            }
+        }
+    }
+}
+
+/// The pixtral projector through `vision::Projector`: the kind, its markers, its rows with
+/// breaks, and a prepared image whose name includes the kind.
+#[test]
+fn the_pixtral_projector_is_a_kind_of_the_engines() {
+    let dir = TempDir::new("nemochonk-projector-kind");
+    let path = dir.file("mmproj.gguf", &Synthetic::small(6).bytes());
+    let layout = ares_model::qwen3vl::Layout::of::<ares_gpu::Cuda>();
+    let projector = ares_model::vision::Projector::open(
+        Gguf::open(&path).unwrap(),
+        None,
+        ares_model::qwen3vl::Home::Ram,
+        layout,
+    )
+    .unwrap();
+    assert_eq!(projector.kind(), ares_model::vision::Kind::Pixtral);
+    assert_eq!(projector.markers(), ares_model::vision::PIXTRAL_MARKERS);
+    assert_eq!(projector.markers().start, "");
+    assert_eq!(projector.markers().pad, "[IMG]");
+    assert_eq!(projector.markers().end, "[IMG_END]");
+    assert_eq!(projector.markers().break_row, Some("[IMG_BREAK]"));
+    assert_eq!(projector.rows(), (1, 41), "6 x 6 cells and 5 breaks at most");
+    assert_eq!((projector.n_layer(), projector.n_out(), projector.units()), (2, 20, 6));
+    assert_eq!(projector.grid(12, 12).unwrap(), (2, 2));
+    let rgb = Arc::new((0..12 * 12 * 3).map(|i| (i * 7 % 251) as u8).collect::<Vec<u8>>());
+    let image = projector.prepare(&rgb, 12, 12).unwrap();
+    assert_eq!((image.nx, image.ny, image.rows(), image.breaks), (2, 2, 5, true));
+    let same = ares_model::nemochonk::vision::projector::Projector::open(
+        Gguf::open(&path).unwrap(),
+        DEFAULT_MAX_CELLS,
+        ares_model::qwen3vl::Home::Ram,
+        layout,
+    )
+    .unwrap();
+    assert_eq!(same.prepare(&rgb, 12, 12).unwrap().name, image.name);
 }

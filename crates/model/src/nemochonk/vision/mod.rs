@@ -13,12 +13,18 @@
 //! row breaks), a CPU reference of the pass and a writer of made-up projectors.
 
 pub mod config;
+pub mod device;
 pub mod image;
+pub mod plan;
+pub mod projector;
 pub mod reference;
 pub mod synthetic;
 pub mod weights;
 
 pub use config::Config;
-pub use image::{Order, Row, target_size};
+pub use device::{DeviceTower, Inputs, Scratch};
+pub use image::{Order, Row, target_size, target_size_with_limit};
+pub use plan::{MatrixTypes, Plan, ScratchPlan, Unit, UnitKind};
+pub use projector::{DEFAULT_MAX_CELLS, Projector, TowerAt};
 pub use reference::{Arithmetic, Reference, Rows, Stage};
 pub use weights::Weights;

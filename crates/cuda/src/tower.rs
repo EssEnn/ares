@@ -1,4 +1,4 @@
-//! The kernels of the image towers (`qwen3vl_merger`, `muse-glimmer-1.5`): what
+//! The kernels of the image towers (`qwen3vl_merger`, `muse-glimmer-1.5`, `pixtral`): what
 //! their passes need besides the matrix products, which are the tile kernels of [`Kernels`]
 //! (`crate::Kernels::matmul` over activations in the f16 form of
 //! `crate::Kernels::prepare_prefill_activations`).
@@ -17,15 +17,18 @@
 //! - for Muse Glimmer (`kernels/tower_glimmer.cuh`): the layer norm in place
 //!   that starts its residual, the exact (erf) GELU, the learned positions at
 //!   each patch's place, the 2D rotation of query and key from three separate
-//!   products, and a gather of rows.
+//!   products, and a gather of rows;
+//! - for pixtral (`kernels/tower_pixtral.cuh`): the RMS norm without bias that
+//!   writes the next product's f16 input, the SiLU gate `silu(gate) * up`
+//!   written the same way, and the 2D rotation in this projector's order.
 //!
 //! Qwen's patches are in the merger's order (the 2 x 2 groups row by row,
 //! inside a group (0,0), (0,1), (1,0), (1,1)); Muse Glimmer's in the order of
-//! its windows, with each patch's place in a buffer.
+//! its windows and pixtral's line by line, with each patch's place in a buffer.
 //!
 //! [`Kernels`]: crate::Kernels
 
-use crate::device::Device;
+use crate::device::{Device, TURING_SHARED_PER_BLOCK};
 use crate::error::{Result, invalid};
 use crate::kernels::row_shared;
 use crate::memory::DevicePtr;
@@ -46,10 +49,16 @@ const ATTENTION_THREADS: u32 = 256;
 const ATTENTION_QUERIES: u32 = 128;
 const ATTENTION_KEYS: u32 = 64;
 /// The shared memory of a block of the attention, for rows of `pitch` values
-/// (`ARES_TOWER_ATT_SMEM` in the kernels): two stages of keys and values for NVIDIA's cards, one
-/// without gaps between the rows for AMD's, whose kernel holds the next one in registers.
-fn attention_shared(pitch: u32, amd: bool) -> u32 {
-    if amd { 2 * ATTENTION_KEYS * pitch * 2 } else { 2 * 2 * ATTENTION_KEYS * (pitch + 8) * 2 }
+/// (`ARES_TOWER_ATT_SMEM` in the kernels): two stages of keys and values for NVIDIA's cards, the
+/// rows 8 values apart but where that is more than a Turing card's 64 KiB; one stage without gaps
+/// between the rows for AMD's, whose kernel holds the next one in registers.
+fn attention_shared(pitch: u32, turing: bool, amd: bool) -> u32 {
+    if amd {
+        return 2 * ATTENTION_KEYS * pitch * 2;
+    }
+    let of = |row: u32| 2 * 2 * ATTENTION_KEYS * row * 2;
+    let apart = of(pitch + 8);
+    if turing && apart > TURING_SHARED_PER_BLOCK { of(pitch) } else { apart }
 }
 
 /// The most input rows one output row of [`TowerKernels::norm_f16`] holds.
@@ -60,9 +69,12 @@ const ROTATE_MAX_PAIRS: u32 = 128;
 const ROTATE_THREADS: u32 = 128;
 
 /// The head sizes the attention has a kernel for, and its name: Qwen's towers have heads of 72
-/// values, Muse Glimmer's of 96.
-const ATTENTION_HEADS: [(u32, &str); 2] =
-    [(72, "ares_tower_attention_d72"), (96, "ares_tower_attention_d96")];
+/// values, Muse Glimmer's of 96, pixtral's of 128.
+const ATTENTION_HEADS: [(u32, &str); 3] = [
+    (72, "ares_tower_attention_d72"),
+    (96, "ares_tower_attention_d96"),
+    (128, "ares_tower_attention_d128"),
+];
 
 /// The shape of the tower's attention over one image: `n_head` heads of
 /// `head_dim` values for each of `n_patches` patches.
@@ -126,6 +138,9 @@ pub struct TowerKernels {
     positions_at: Function,
     rotate_planes: Function,
     gather: Function,
+    rms_norm_f16: Function,
+    gate_f16: Function,
+    rotate_2d: Function,
     attention: Vec<(u32, Function)>,
 }
 
@@ -150,6 +165,9 @@ impl TowerKernels {
             positions_at: module.function("ares_tower_positions_at")?,
             rotate_planes: module.function("ares_tower_rotate_planes")?,
             gather: module.function("ares_tower_gather")?,
+            rms_norm_f16: module.function("ares_tower_rms_norm_f16")?,
+            gate_f16: module.function("ares_tower_gate_f16")?,
+            rotate_2d: module.function("ares_tower_rotate_2d")?,
             attention: ATTENTION_HEADS
                 .iter()
                 .map(|(d, name)| Ok((*d, module.function(name)?)))
@@ -165,6 +183,25 @@ impl TowerKernels {
     /// values.
     pub fn has_attention(head_dim: u32) -> bool {
         ATTENTION_HEADS.iter().any(|(d, _)| *d == head_dim)
+    }
+
+    /// The shared memory a block of the attention takes for heads of `head_dim` values here; an
+    /// error where the device's blocks have less. A tower asks when it is loaded.
+    pub fn attention_memory(&self, head_dim: u32) -> Result<u32> {
+        let info = self.device.info();
+        let pitch = head_dim.next_multiple_of(16);
+        let shared = attention_shared(pitch, info.turing_paths(), info.gfx.is_some());
+        if shared > info.max_shared_per_block_optin {
+            return Err(invalid(
+                "tower attention",
+                format!(
+                    "heads of {head_dim} values need {shared} bytes of shared memory a block, and \
+                     {} has {}",
+                    info.name, info.max_shared_per_block_optin
+                ),
+            ));
+        }
+        Ok(shared)
     }
 
     fn row_shared(&self, what: &'static str, function: &Function, floats: u32) -> Result<u32> {
@@ -608,6 +645,133 @@ impl TowerKernels {
         unsafe { self.gather.launch(stream, [blocks, 1, 1], [VALUE_THREADS, 1, 1], 0, args) }
     }
 
+    /// RMS normalisation of `n_rows` rows of `n` f32 values with `weight` (no bias), written
+    /// as `n_rows` rows of `n_pad` f16 activations: see [`TowerKernels::rms_norm_f16`] in
+    /// `ares-gpu` for the exact arithmetic, padding, rounding and factor layout.
+    ///
+    /// # Safety
+    ///
+    /// As [`TowerKernels::rms_norm_f16`] in `ares-gpu`.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn rms_norm_f16(
+        &self,
+        stream: &Stream,
+        x: DevicePtr,
+        weight: DevicePtr,
+        out: DevicePtr,
+        n: u32,
+        n_pad: u32,
+        n_rows: u32,
+        eps: f32,
+    ) -> Result<()> {
+        if n == 0 || !n.is_multiple_of(4) || n_pad < n || !n_pad.is_multiple_of(4) {
+            return Err(invalid(
+                "tower RMS norm",
+                format!(
+                    "rows of {n} values padded to {n_pad}: n and n_pad multiples of 4, n_pad >= n"
+                ),
+            ));
+        }
+        if n_rows == 0 {
+            return Ok(());
+        }
+        let shared = self.row_shared("tower RMS norm", &self.rms_norm_f16, n_pad)?;
+        let args = Args::new().ptr(x).ptr(weight).ptr(out).u32(n).u32(n_pad).u32(n_rows).f32(eps);
+        // SAFETY: the argument list matches ares_tower_rms_norm_f16; the ranges are the caller's
+        // guarantee.
+        unsafe {
+            self.rms_norm_f16.launch(stream, [n_rows, 1, 1], [ROW_THREADS, 1, 1], shared, args)
+        }
+    }
+
+    /// `silu(gate) * up` for `n_rows` rows of `n` values, written as f16 activations of `n_pad`
+    /// values per row: see [`TowerKernels::gate_f16`] in `ares-gpu` for the exact arithmetic,
+    /// padding, rounding and factor layout.
+    ///
+    /// # Safety
+    ///
+    /// As [`TowerKernels::gate_f16`] in `ares-gpu`.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn gate_f16(
+        &self,
+        stream: &Stream,
+        gate: DevicePtr,
+        up: DevicePtr,
+        out: DevicePtr,
+        n: u32,
+        n_pad: u32,
+        n_rows: u32,
+    ) -> Result<()> {
+        if n == 0 || n_pad < n || !n_pad.is_multiple_of(4) {
+            return Err(invalid(
+                "tower gate",
+                format!("rows of {n} values padded to {n_pad}: n_pad a multiple of 4, n_pad >= n"),
+            ));
+        }
+        if n_rows == 0 {
+            return Ok(());
+        }
+        let shared = self.row_shared("tower gate", &self.gate_f16, n_pad)?;
+        let args = Args::new().ptr(gate).ptr(up).ptr(out).u32(n).u32(n_pad).u32(n_rows);
+        // SAFETY: the argument list matches ares_tower_gate_f16; the ranges are the caller's
+        // guarantee.
+        unsafe { self.gate_f16.launch(stream, [n_rows, 1, 1], [ROW_THREADS, 1, 1], shared, args) }
+    }
+
+    /// The pixtral 2D rotation and the f16 rows per head of query, key and value: see
+    /// [`TowerKernels::rotate_2d`] in `ares-gpu` for the exact arithmetic, order of the angles,
+    /// padding and rounding.
+    ///
+    /// # Safety
+    ///
+    /// As [`TowerKernels::rotate_2d`] in `ares-gpu`.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn rotate_2d(
+        &self,
+        stream: &Stream,
+        planes: DevicePtr,
+        heads: DevicePtr,
+        pos: DevicePtr,
+        shape: HeadShape,
+        p0: u32,
+        n_rows: u32,
+        step: f32,
+        odd: f32,
+    ) -> Result<()> {
+        let pairs = shape.head_dim / 2;
+        let fits = p0.checked_add(n_rows).is_some_and(|end| end <= shape.n_patches);
+        if !shape.head_dim.is_multiple_of(4) || pairs > ROTATE_MAX_PAIRS || !fits {
+            return Err(invalid(
+                "tower rotation",
+                format!(
+                    "patches {p0} .. {p0} + {n_rows} of {} with heads of {} values (a multiple \
+                     of 4, at most {})",
+                    shape.n_patches,
+                    shape.head_dim,
+                    2 * ROTATE_MAX_PAIRS
+                ),
+            ));
+        }
+        if n_rows == 0 {
+            return Ok(());
+        }
+        let args = Args::new()
+            .ptr(planes)
+            .ptr(heads)
+            .ptr(pos)
+            .u32(shape.n_head)
+            .u32(shape.head_dim)
+            .u32(shape.pitch())
+            .u32(shape.n_patches)
+            .u32(p0)
+            .u32(n_rows)
+            .f32(step)
+            .f32(odd);
+        // SAFETY: the argument list matches ares_tower_rotate_2d; the ranges are the caller's
+        // guarantee.
+        unsafe { self.rotate_2d.launch(stream, [n_rows, 1, 1], [ROTATE_THREADS, 1, 1], 0, args) }
+    }
+
     /// Attention of every patch over every patch, head by head:
     /// `out[p][h * d ..] = sum_j softmax_j(q_p . k_j * scale) v_j` from `heads`
     /// in the form of [`HeadShape::bytes`], written as rows of `shape.width()`
@@ -662,7 +826,7 @@ impl TowerKernels {
             return Err(invalid(
                 "tower attention",
                 format!(
-                    "heads of {} values have no kernel (it has one for {:?})",
+                    "heads of {} values have no kernel (there is one for {:?})",
                     shape.head_dim,
                     ATTENTION_HEADS.map(|(d, _)| d)
                 ),
@@ -671,13 +835,7 @@ impl TowerKernels {
         if count == 0 || shape.n_head == 0 {
             return Ok(());
         }
-        let shared = attention_shared(shape.pitch(), self.device.info().gfx.is_some());
-        if shared > self.device.info().max_shared_per_block_optin {
-            return Err(invalid(
-                "tower attention",
-                format!("heads of {} values need {shared} bytes of shared memory", shape.head_dim),
-            ));
-        }
+        let shared = self.attention_memory(shape.head_dim)?;
         if shared > 48 << 10 {
             function.allow_dynamic_shared(shared)?;
         }
@@ -693,5 +851,23 @@ impl TowerKernels {
         let grid = [count.div_ceil(ATTENTION_QUERIES), shape.n_head, 1];
         // SAFETY: the argument list matches ares_tower_attention_*.
         unsafe { function.launch(stream, grid, [ATTENTION_THREADS, 1, 1], shared, args) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every head size the attention has a kernel for fits the shared memory of a block on every
+    /// kind of card: 99 KiB from Ampere on, 64 KiB on Turing and AMD's. Only Turing's heads of 128
+    /// give up the gap between the rows.
+    #[test]
+    fn the_attention_fits_the_shared_memory_of_every_card() {
+        let bytes = |turing, amd| {
+            ATTENTION_HEADS.map(|(d, _)| attention_shared(d.next_multiple_of(16), turing, amd))
+        };
+        assert_eq!(bytes(false, false), [45056, 53248, 69632]);
+        assert_eq!(bytes(true, false), [45056, 53248, TURING_SHARED_PER_BLOCK]);
+        assert!(bytes(true, true).iter().all(|bytes| *bytes <= 64 << 10));
     }
 }

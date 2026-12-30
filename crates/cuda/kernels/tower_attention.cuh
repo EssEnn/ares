@@ -4,8 +4,8 @@
 // sparse layers attend in windows of the image that its patch order makes ranges.
 //
 // The language models' attention reads stored pages through tables and wants
-// heads of a multiple of 32 values; the tower's heads have 72 and its keys are
-// the image's patches, all present at once, up to 16384 of them. So this is a
+// heads of a multiple of 32 values; the towers' heads have 72, 96 or 128 and their
+// keys are the image's patches, all present at once, up to 16384 of them. So this is a
 // kernel of its own, in the shape of FlashAttention 2:
 //
 //   a block holds 128 queries of one head (8 warps of 16), their fragments in
@@ -53,8 +53,15 @@ static __device__ __forceinline__ void ares_tower_cp16(void* dst, const void* sr
 #endif
 }
 
+// The halves of a row in shared memory: PITCH and 8 more, which keep the lanes of a tile's load
+// apart. On Turing, whose blocks have 64 KiB at most, the gap is left out where two stages of
+// 64 keys and 64 values need it (heads of 128; `attention_shared` in src/tower.rs).
+template <int PITCH>
+constexpr int ARES_TOWER_ATT_ROW =
+    ARES_TURING && 2 * 2 * ARES_TOWER_ATT_KEYS * (PITCH + 8) * 2 > (64 << 10) ? PITCH : PITCH + 8;
+
 // `rows` rows of PITCH halves from `src` (rows `first ..` of `n_valid`) into
-// shared memory rows of `PITCH + 8` halves; rows from `n_valid` on are zero.
+// shared memory rows (`ARES_TOWER_ATT_ROW`); rows from `n_valid` on are zero.
 template <int PITCH>
 static __device__ __forceinline__ void ares_tower_load_rows(__half* dst, const __half* src, uint32_t first,
                                                             uint32_t n_valid, int rows) {
@@ -63,7 +70,7 @@ static __device__ __forceinline__ void ares_tower_load_rows(__half* dst, const _
         const int r = i / CHUNKS, c = i - r * CHUNKS;
         const bool valid = first + r < n_valid;
         const __half* from = src + (valid ? static_cast<size_t>(first + r) * PITCH + 8 * c : 0);
-        ares_tower_cp16(dst + r * (PITCH + 8) + 8 * c, from, valid);
+        ares_tower_cp16(dst + r * ARES_TOWER_ATT_ROW<PITCH> + 8 * c, from, valid);
     }
 }
 
@@ -75,7 +82,7 @@ static __device__ void ares_tower_attention_body(const __half* heads, float* out
                                                  uint32_t n_head, uint32_t first, uint32_t count,
                                                  float scale_log2) {
     static_assert(PITCH % 16 == 0 && PITCH >= D && PITCH - D < 16, "PITCH is D rounded up to 16");
-    constexpr int SP = PITCH + 8;                 // halves per row in shared memory
+    constexpr int SP = ARES_TOWER_ATT_ROW<PITCH>;  // halves per row in shared memory
     constexpr int KS = PITCH / 16;                // k-steps of Q K^T
     constexpr int NT = D / 8;                     // tiles of 8 values of the output
     constexpr int KEYS = ARES_TOWER_ATT_KEYS;
@@ -235,12 +242,13 @@ static __device__ void ares_tower_attention_body(const __half* heads, float* out
 }
 
 // The shared memory of a launch: two stages of 64 keys and 64 values.
-#define ARES_TOWER_ATT_SMEM(PITCH) (2 * 2 * ARES_TOWER_ATT_KEYS * ((PITCH) + 8) * 2)
+#define ARES_TOWER_ATT_SMEM(PITCH) (2 * 2 * ARES_TOWER_ATT_KEYS * ARES_TOWER_ATT_ROW<PITCH> * 2)
 #endif  // ARES_HIP
 
 // BLOCKS: the blocks an SM is to hold, which bounds the registers. Heads of 72 take 44 KiB of
 // shared memory, and two blocks fit; heads of 96 take 52 KiB, so one block is what an SM of
-// 100 KiB holds, and the bound of two would only spill its accumulators (32 bytes on sm_86).
+// 100 KiB holds, and the bound of two would only spill its accumulators (32 bytes on sm_86). Heads
+// of 128 take 68 KiB: one block.
 #define ARES_TOWER_ATTENTION(NAME, D, PITCH, BLOCKS)                                                        \
     extern "C" __global__ void __launch_bounds__(32 * ARES_TOWER_ATT_WARPS, BLOCKS)                         \
         NAME(const __half* heads, float* out, uint32_t n_patches, uint32_t n_head, uint32_t first,         \

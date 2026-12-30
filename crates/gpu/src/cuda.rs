@@ -2239,9 +2239,14 @@ impl crate::IndexerKernels<Cuda> for ares_cuda::Q4Kernels {
 
 #[allow(clippy::too_many_arguments)]
 impl crate::TowerKernels<Cuda> for ares_cuda::TowerKernels {
-    fn load(device: &ares_cuda::Device, _kernels: &ares_cuda::Kernels, _head: u32) -> Result<Self> {
-        // One kernel per head size, nothing to check at load.
-        Ok(ares_cuda::TowerKernels::load(device)?)
+    fn load(device: &ares_cuda::Device, _kernels: &ares_cuda::Kernels, head: u32) -> Result<Self> {
+        let tower = ares_cuda::TowerKernels::load(device)?;
+        // One kernel per head size; a card whose blocks have too little shared memory for it is
+        // refused now, not by the first image.
+        if ares_cuda::TowerKernels::has_attention(head) {
+            tower.attention_memory(head)?;
+        }
+        Ok(tower)
     }
 
     fn has_attention(head_dim: u32) -> bool {
@@ -2452,6 +2457,61 @@ impl crate::TowerKernels<Cuda> for ares_cuda::TowerKernels {
         // SAFETY: the caller keeps the contract of `ares_cuda::TowerKernels::gather`.
         Ok(unsafe {
             ares_cuda::TowerKernels::gather(self, stream, src, dst, index, n_rows, width)
+        }?)
+    }
+
+    unsafe fn rms_norm_f16(
+        &self,
+        stream: &ares_cuda::Stream,
+        x: DevicePtr,
+        weight: DevicePtr,
+        out: DevicePtr,
+        n: u32,
+        n_pad: u32,
+        n_rows: u32,
+        eps: f32,
+    ) -> Result<()> {
+        // SAFETY: the caller keeps the contract of `ares_cuda::TowerKernels::rms_norm_f16`.
+        Ok(unsafe {
+            ares_cuda::TowerKernels::rms_norm_f16(
+                self, stream, x, weight, out, n, n_pad, n_rows, eps,
+            )
+        }?)
+    }
+
+    unsafe fn gate_f16(
+        &self,
+        stream: &ares_cuda::Stream,
+        gate: DevicePtr,
+        up: DevicePtr,
+        out: DevicePtr,
+        n: u32,
+        n_pad: u32,
+        n_rows: u32,
+    ) -> Result<()> {
+        // SAFETY: the caller keeps the contract of `ares_cuda::TowerKernels::gate_f16`.
+        Ok(unsafe {
+            ares_cuda::TowerKernels::gate_f16(self, stream, gate, up, out, n, n_pad, n_rows)
+        }?)
+    }
+
+    unsafe fn rotate_2d(
+        &self,
+        stream: &ares_cuda::Stream,
+        planes: DevicePtr,
+        heads: DevicePtr,
+        pos: DevicePtr,
+        shape: crate::HeadShape,
+        p0: u32,
+        n_rows: u32,
+        step: f32,
+        odd: f32,
+    ) -> Result<()> {
+        // SAFETY: the caller keeps the contract of `ares_cuda::TowerKernels::rotate_2d`.
+        Ok(unsafe {
+            ares_cuda::TowerKernels::rotate_2d(
+                self, stream, planes, heads, pos, shape, p0, n_rows, step, odd,
+            )
         }?)
     }
 }

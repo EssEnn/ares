@@ -200,16 +200,28 @@ fn writes_values_into_the_prompt_as_llama_cpp_does() {
 }
 
 #[test]
-fn trims_white_space_as_python_does_and_counts_bytes() {
+fn trims_white_space_and_counts_characters_as_python_does() {
     // Python's str.isspace: space, \t \n \v \f \r, and U+00A0, U+2003, U+0085 as well; not
     // U+200B (a zero width space is no white space to Python).
     let padded = Message::new("user", " \t\n\u{b}\u{c}\r\u{a0}é\u{2003}\u{200b}\u{85} \n");
     let template = "{% for m in messages %}[{{ m.content | trim }}]{{ m.content | trim | length }};{% endfor %}";
-    assert_eq!(render(template, &[padded], &no_prompt()).unwrap(), "[é\u{2003}\u{200b}]8;");
+    assert_eq!(render(template, &[padded], &no_prompt()).unwrap(), "[é\u{2003}\u{200b}]3;");
+    // A text cut by a length: what a slice cuts at is what the length counts.
+    let cut = "{% set t = 'Größe: <mark>' %}{{ t[:t.split('<')[0] | length] }}|{{ t[(t | length) - 6:] }}";
+    assert_eq!(render(cut, &[user("x")], &no_prompt()).unwrap(), "Größe: |<mark>");
     let unicode = "{{ 'äxä'.strip('ä') }}|{{ '\u{3000}a\u{3000}'.strip() }}";
     assert_eq!(render(unicode, &[user("x")], &no_prompt()).unwrap(), "x|a");
     let strips = "{{ ' ab '.strip() }}|{{ 'xxabxx'.strip('x') }}|{{ 'xxabxx'.lstrip('x') }}|{{ 'xxabxx'.rstrip('x') }}|{{ '\n a \n'.rstrip('\n') }}";
     assert_eq!(render(strips, &[user("x")], &no_prompt()).unwrap(), "ab|ab|abxx|xxab|\n a ");
+}
+
+/// A length reads a text and makes none: a template that measures every message for each message
+/// has the steps for it, a thousand messages of a thousand characters.
+#[test]
+fn measures_every_message_for_each_message() {
+    let messages = vec![user(&"ä".repeat(1000)); 1000];
+    let template = "{% for m in messages %}{% for n in messages %}{% if n.content | length != 1000 %}x{% endif %}{% endfor %}{% endfor %}ok";
+    assert_eq!(render(template, &messages, &no_prompt()).unwrap(), "ok");
 }
 
 #[test]

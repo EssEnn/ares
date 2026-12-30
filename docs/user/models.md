@@ -12,7 +12,7 @@ Ares runs four model architectures from GGUF files. A model's id is one of:
 | `qwen35` | Qwen3.8 27B (the tests use synthetic `qwen35` files) | dense, with its MTP block; all of it on the devices |
 | `qwen4exp` | Qwen3.8 Flash-Next, Qwen4 35B-A3B; a dense Qwen4 (a file without experts) | mixture of experts; the experts live in VRAM slots, in a RAM tier and in the model file on the SSD. A dense Qwen4 runs as a dense model, but for the K and V beyond its first pages, which lie in RAM as a mixture's |
 | `muse-glimmer` | Muse Glimmer 1.5 30B (text, and images with `--mmproj`) | dense: three sliding-window attention layers with RoPE, then a global layer without RoPE; sliding layers keep the newest 2048 cells in a per-sequence ring, whatever `--kv` is, and global layers in the shared pages; on one card, or split by tensor (CUDA) or by layers |
-| `nemochonk` | Mistral 5 Nano (NemoChonk-Nano-95B-A7B), text only | mixture of experts, in the same tiers as `qwen4exp`'s; on one card or split by layers |
+| `nemochonk` | Mistral 5 Nano (NemoChonk-Nano-95B-A7B) | mixture of experts, in the same tiers as `qwen4exp`'s; on one card or split by layers |
 
 Any other architecture is refused at load ("this build runs qwen35, qwen4exp, muse-glimmer,
 nemochonk"), and so is a
@@ -29,7 +29,7 @@ prompt that starts with the BOS text still gets the added BOS and the text's BOS
 
 Mistral 5 Nano always thinks; `reasoning_effort` takes `low`, `high` and `max`, the levels of its
 template. Its MTP block is a file of its own, fetched beside the quant ([below](#the-mtp-block-of-a-quant)).
-Its image projector is refused.
+It reads images through a projector of its own ([below](#images)).
 
 ## Models by name
 
@@ -350,6 +350,10 @@ fetched again for it.
 A drafter belongs to every quant of its model, whoever made the file, and to a finetune that left
 the norms as they are. The file of another model never gets it.
 
+An image projector named by a model's name (`--mmproj mistral-5-nano`) is fetched the same way:
+`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`'s `mmproj-BF16.gguf` at the model's revision
+(3.14 GiB). It is not fetched unless it is named.
+
 ### An older MTP block of Qwen4 35B-A3B
 
 Ares's table names the 35B's quants at unsloth's revision 252c8a4e. By name it also takes a quant
@@ -464,13 +468,20 @@ with `--drafters dflash`; a file you name is used.
 ## Images
 
 `--mmproj <FILE>` names the model's projector: the `mmproj` GGUF (architecture `clip`) beside the
-model file. The Qwen models above read images, a dense Qwen4 too, and Muse Glimmer reads them
-through its own projector (`mmproj-Muse-Glimmer-1.5-30B-*.gguf`, projector type
-`muse-glimmer-1.5`; at most 1024 rows an image unless `--image-max-tokens` says more). The
-projector of another model is refused. Without it, a request with an image is refused. Images
-come as data URLs in all three API styles ([api.md](api.md#images),
-[options.md](options.md#images)). Video, which Muse Glimmer's template has a place for, is
-refused by name ([api.md](api.md#images)).
+model file. The Qwen models above read images, a dense Qwen4 too, and two models read them through
+projectors of their own:
+
+- Muse Glimmer: `mmproj-Muse-Glimmer-1.5-30B-*.gguf`, projector type `muse-glimmer-1.5`, at most
+  1024 rows an image unless `--image-max-tokens` says more;
+- Mistral 5 Nano: `mmproj-BF16.gguf`, projector type `pixtral`, which `--mmproj mistral-5-nano`
+  fetches into `--models-dir`. An image is stretched to whole cells of 28 x 28 pixels, its longest
+  side at most 1540, and each cell is a token, with one more at the end of each line but the last: 1331 tokens
+  for 1000 x 1000 pixels, at most 3079.
+
+The projector of another model is refused. Without it, a request with an image is refused. Images come as data
+URLs in all three API styles ([api.md](api.md#images), [options.md](options.md#images)). Video,
+which Muse Glimmer's template has a place for, is refused by name
+([api.md](api.md#images)).
 
 ## What was run
 
@@ -486,6 +497,7 @@ date given, not general claims.
 | Qwen4 35B-A3B UD-Q4_K_XL, 33.8 GiB | RTX 4070 + RTX 3060, 12 GiB each, with peer access, 31 GiB of RAM | `--ram 8G`, the model's context of 1048576 tokens, no drafter | 2026-12-06 | ready in 19 to 21 s (weights 3.1 s); 88 % of the experts in VRAM, 3.3 GiB of RAM tier; a prompt of 9637 tokens at 1471 to 1578 tokens/s, decode 75 to 78 tokens/s (tensor split; by layers 1515 and 62) |
 | Qwen4 35B-A3B UD-Q4_K_XL | the RTX 4070 alone, 31 GiB of RAM | `--ram 8G`, no drafter | 2026-12-06 | ready in 16 s; 32 % of the experts in VRAM, 7.9 GiB of RAM tier; prompt 1359 tokens/s, decode 39 tokens/s (with its MTP block 28.5: the block's experts take slots) |
 | Mistral 5 Nano UD-Q4_K_XL, 49.7 GiB | one RTX 5060 Ti 16 GB, 62 GiB of RAM | `--ram 44G`, `--context 262144` | 2026-12-29 | ready in 52 to 54 s, of which 38 s fill the tiers; 18 % of the experts in VRAM, the rest in RAM; prompt 829 to 892 tokens/s, decode 34 to 39 tokens/s, without drafts |
+| Mistral 5 Nano UD-Q4_K_XL with `--mmproj` | the same | `--ram 44G`, `--context 65536`, no drafter | 2026-12-30 | the image tower takes 684 MiB of VRAM and 3.14 GiB of the `--ram`; the first token about a picture of 1000 x 1000 pixels (1331 tokens) after 2.6 to 2.9 s, of which the tower 0.7 to 0.9 s |
 
 ## Recommended settings
 

@@ -21,8 +21,9 @@ the release's notes.
 - A mixture that fits its cards takes a longer context where the RAM bounds it: experts with a slot in VRAM are no longer booked for the RAM (#582)
 - Tool calls that end with their JSON object (Mistral's form) are read and held to their schema, and reasoning_effort takes max where the template knows it (#585)
 - A model's default context without `--context`: Qwen4 35B-A3B and Muse Glimmer 1.5 30B 262 144 tokens (Muse grows to 524 288 with `--parallel 8`); the first start of the 35B on several cards compares the splits once more (#591)
-- Mistral 5 Nano (`nemochonk`), text only; by name as `mistral-5-nano` (#603)
+- Mistral 5 Nano (`nemochonk`), by name as `mistral-5-nano` (#603)
 - Mistral 5 Nano drafts with its MTP block, which is fetched, on CUDA and Vulkan, on one card and split by layers (#609)
+- Mistral 5 Nano reads images with `--mmproj mistral-5-nano`, which fetches its projector, on CUDA and Vulkan (#614)
 
 ### Performance
 
@@ -44,6 +45,7 @@ the release's notes.
 
 ### Bug fixes
 
+- In chat templates `|length` of a text counts characters, as slices do, so a template that cuts a text by its length cuts one with umlauts in the right place (#614)
 - A JSON argument whose string holds the closing tag no longer ends at the tag and arrives whole, in the tagged form and in DSML (#595)
 - On AMD cards through HIP the load no longer takes an upload for free when it prices experts in RAM, so the card may read the ones VRAM lacks itself (#514, #564)
 - A model on a file system without direct reads (a RAM disk) no longer ends in a "misaligned address" on a CUDA card that reads experts in RAM (#564)

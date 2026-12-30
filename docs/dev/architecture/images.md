@@ -1,12 +1,12 @@
 # The image tower
 
-Two projectors are served. `ares-model::qwen3vl` holds the one the Qwen models read images
-through (`clip.projector_type = qwen3vl_merger`; one file per model, the same shape with other
-weights and another output width); `ares-model::muse_glimmer::vision` holds Muse Glimmer's
+Three projectors are served. `ares-model::qwen3vl` holds the one the Qwen models read
+images through (`clip.projector_type = qwen3vl_merger`; one file per model, the same shape with
+other weights and another output width); `ares-model::muse_glimmer::vision` holds Muse Glimmer's
 (`clip.vision.projector_type = muse-glimmer-1.5`, [below](#muse-glimmers-projector)), which
-reuses its kernels, its homes and its device code where the two passes agree. A third, Mistral 5
-Nano's `pixtral` projector, has its description, weights, image work and CPU reference in
-`ares-model::nemochonk::vision` ([below](#pixtrals-projector)), not yet served.
+reuses its kernels, its homes and its device code where the two passes agree. The third,
+Mistral 5 Nano's `pixtral` projector ([below](#pixtrals-projector)), is in
+`ares-model::nemochonk::vision`.
 `ares-model::vision` is what a model sees of either: it reads the projector type of a file and
 opens the projector it names (`vision::Projector`, `vision::TowerAt`), with the markers its
 images are written between in a prompt (`vision::Markers`). Qwen's sits beside `qwen35` and
@@ -269,7 +269,9 @@ are the same operation and on kernels of its own where Glimmer's differ, on CUDA
 another projector type, a missing key, a merge other than 2 x 2, a tensor the pass does not read (a
 bias, a second patch kernel) and a missing or misshapen tensor are refused by name. The graph is
 llama.cpp's `mtmd` for this projector (`models/pixtral.cpp` and `build_vit` in `mtmd-graph.cpp` at
-50283ac); it is not wired into `vision::Projector` or the server yet.
+50283ac). `nemochonk::vision::projector` opens it through `vision::Projector` (`Kind::Pixtral`)
+and the server opens it from `--mmproj`; the mixture pipeline runs its tower jobs through
+`TowerAt`, as it runs the Qwen and Muse Glimmer towers.
 
 **The description** (`config`, `weights`). The real file has 30 layers of 2048, 16 heads, a
 SiLU-gated part of 6144, patches of 14, a 2 x 2 merge, a projection width of 3072, a longest image
@@ -291,13 +293,41 @@ the next multiple of patch times merge (28). By itself llama.cpp caps an image a
 (`mtmd-model.h:297-300`), where 1540 x 1540 becomes 1288 x 1288; Ares keeps the maker's 3025 and
 gives 1540 x 1540. The resize is
 llama.cpp's OpenCV bicubic (`mtmd-image.cpp:37-93`): `a = -0.75`, four clamped taps in `f32`, no
-clipping, then `/ 255`, followed by `(value - mean) / std`. Patches come in raster order, each
+clipping, then `/ 255`, followed by `(value - mean) / std`. The projector takes these pixels as
+`f32` into the tower, as llama.cpp does, where the other two kinds resize to bytes: rounded
+to bytes and cut to their range, a photo's rows were 0.146 from the exact ones and a text's 0.036
+(relative root of the squared differences, the real file at 308 x 308), where llama.cpp's CPU
+roundings carry them 0.050 and 0.058. Patches come in raster order, each
 channel by channel and pixel row by column (`build_inp`); their 2D positions are `pos_w` = column
 and `pos_h` = row, no offset (`mtmd-subcontext.cpp:2067-2079`). Every 2 x 2 cell is gathered into
 one row of `4 * n_embd` channel-interleaved values (`c * 4 + s`, patches row by row) in cells'
 order. The output has one `[IMG_BREAK]` row (`v.token_embd.img_break`) after every line but the
 last (`pixtral.cpp:65-84`, `mtmd-model.cpp:5254-5265`); `[IMG_END]` is the text marker `mtmd`
 writes once after the image (`mtmd.cpp:1239-1248`, `:2278-2279`), with no opening marker.
+
+**On the device** (`device`, `DeviceTower<B: Gpu>`) the pass runs on CUDA and on Vulkan, in units
+(the stem, the 30 blocks, the merger and adapter in parts no larger than a block) and in both homes
+of `crate::vision::placed`, as the other towers:
+
+| Piece | How |
+| --- | --- |
+| Products | the tile kernels' f16 path. The patch matrix (588 inputs) gets zero columns to the backend's step: 608 on CUDA, 640 on Vulkan. `mm.patch_merger`'s columns are permuted at load so that a merged row is the four patch rows side by side (device column `s * 2048 + c` is the file's `c * 4 + s`), as Muse Glimmer's `mm.0`. |
+| Row kernels | the RMS norm without bias that writes the next product's f16 input (`rms_norm_f16`); `silu(gate) * up` written the same way (`gate_f16`); the rotation of query and key from three products without biases (`rotate_2d`: neighbouring pairs, the first half by the row, the second by the column times the odd factor, angles built by multiplying on in `f32`); `v.pre_ln`, `v.post_ln` and `mm.input_norm` in place on the residual (`Kernels::rms_norm_f32`); the residual (`Kernels::add_to_f32`); Muse Glimmer's `gather` for the merged rows and for the output rows, among which `place` has put the break row; Qwen's tanh GELU with a bias of zeros. |
+| Attention | Qwen's kernel in a variant for heads of 128 values, once over the image. CUDA: 69632 bytes of shared memory a block, and 65536, all a Turing card has, without the gap between the rows there (a load that needs more than the card has is refused); Vulkan: 16128 on tiles, whose chunks have 14 keys there instead of 16 to stay within the 16 KiB every device has, and 32000 on cooperative matrices, chosen at load by timing as for Qwen's. |
+
+The exact inputs, outputs, padding and rounding of the kernels are in `crates/gpu/src/tower.rs`. The
+kernel tests of both backends hold the three row kernels to the host's twins in
+`ares_testing::tower`, which `nemochonk_vision` holds to the reference's stages. The load refuses by
+name a weight with no tile kernel or beyond f16's range, a matrix whose padded inputs meet unpadded
+rows, and an output width that is not a multiple of 4.
+
+**The projector by name.** The hub table's `Named::mmproj` holds Mistral 5 Nano's projector:
+`mmproj-BF16.gguf` of `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` at revision
+`230bd63684ec5070de38c6feecec8ce2767de429` (3,375,479,264 bytes, checked by its
+sha256). `--mmproj mistral-5-nano` resolves through `names::named_mmproj`; `load::fetch` fetches
+the file into the models directory with its sha256 checked, and `names::resolve` replaces
+`--mmproj` with its path on the disk. A file or name whose model the table has no projector for
+is refused by name.
 
 **The reference** (`reference`). Values are `f32`, sums accumulate in `f64` and round once, in an
 order fixed by the data, so rows are the same on any number of threads; the rotation's angles are
@@ -330,6 +360,24 @@ with llama.cpp's to 4.0e-4-7.5e-4 mean row RMS (Exact: 1.6e-3-2e-3).
   small pictures (`tests/golden/nemochonk-vision-llama.txt`, mean row relative RMS at most 1e-3).
 - `nemochonk_vision_real`: the real `mmproj-BF16.gguf` header's every size and tensor shape,
   skipped unless `ARES_TEST_MISTRAL5_MMPROJ` names the file.
+- `nemochonk_vision` (host) also holds the plan's units and scratch, both homes' placed parts,
+  the projector's rows and `--image-max-tokens` bounds, and the CPU twins held to the reference's
+  stages; `chat.rs` and `ares-runtime` test the Pixtral prompt markers, break rows, sequential
+  positions and cache cell names; `ares-hub` tests the table's projector file, and `ares-server`
+  tests opening a synthetic Pixtral projector and fetching it by name.
+- `nemochonk_images` (GPU, `ARES_TEST_CUDA=1`): the made-up mixture model on one device reads an
+  image's rows from the projector's CPU reference through the splice; the answer with the image
+  rows differs from the placeholder tokens' answer, a second request with the same image gives
+  the same answer from the image store, and the tower is called once.
+- `nemochonk_vision_device` on the RTX 4070 and the RTX 3060, with CUDA and with Vulkan, in both
+  homes (the same rows bit for bit) and in ranges of units (the rows of a whole pass). The real
+  projector on an image of 280 x 224 pixels (87 rows) is 7.7e-3 from the exact reference with CUDA
+  and 6.1e-3 with Vulkan, where the reference with the device's f16 operands
+  (`Arithmetic::HalfOperands`) is 6.9e-3 from it (allowed: three times that and 1e-3), and Vulkan's
+  rows are 3.4e-3 from CUDA's; after the first two blocks the residual is within 5.7e-4. Made-up
+  projectors (28 x 28 to 672 x 700 pixels, the largest in two groups of patches): 5.8e-4 to 8.7e-4,
+  allowed 2.6e-3 to 3.6e-3.
+- `real_images` (ares-server) and the times: [the experiments](../experiments/mistral-5-nano.md#images).
 
 Compared with llama.cpp 50283ac0 on the CPU (only the projector file, no language model) by the
 independent review:
@@ -344,7 +392,7 @@ independent review:
 
 Sizes, 33 pictures: 23 equal, 10 differ at llama.cpp's default (its 2116-token cap; Ares uses
 3025). `Arithmetic::ForkCpu` emulates llama.cpp's CPU roundings; on 300 x 170 it gives mean row
-RMS 1.28e-2 (worst row 19 at 0.176). What is still owed: kernels.
+RMS 1.28e-2 (worst row 19 at 0.176).
 
 ## Images in a prompt
 
@@ -372,16 +420,33 @@ An image goes from a request to the rows of a step through five places, each wit
 
 **2. The model** (`ares-model::chat`, `qwen3vl::Projector`) writes the prompt as `mtmd` does.
 
-- A private-use character stands for each image while the chat template renders; the text is cut
-  there and each piece is tokenized with its special tokens. An image becomes `<|vision_start|>`,
-  one `<|image_pad|>` per row, `<|vision_end|>`.
+- A mark stands for each image while the chat template renders: `<__media_`, a private-use character
+  and the image's number, `__>`, the form of llama-server's media marker, by which a template may
+  look for images in a text (`chat::image_mark`). The one in Mistral 5 Nano's GGUF does: the one
+  picture of a user's turn that comes last goes to the turn's front, and no blank line comes before
+  a picture. The number says which image a mark is, since that template also writes the results of
+  tools in the order of their calls. The text is cut at the marks and each piece is tokenized with
+  its special tokens. An image becomes its projector's
+  markers: Qwen's `<|vision_start|>`, one `<|image_pad|>` per row, `<|vision_end|>`; Pixtral's
+  `[IMG]` for each merged cell of a line, `[IMG_BREAK]` between two lines (`nx * ny + ny - 1` rows
+  in all, break rows included) and `[IMG_END]` as a token after it, with no opening marker
+  (`vision::PIXTRAL_MARKERS`).
+- The rows of all images are counted by the size rule before one is prepared, against the most tokens
+  the engine holds of a request (the context, `--max-request-context` and the page pool).
 - The projector resizes it by the size rule (`--image-max-tokens`, 8 to 4096 rows, 4096 by
-  default) and names it: the SHA-256 of the projector file's identity, the resized size and the
-  pixels.
+  default; 3025 merged cells for Pixtral's, up to 3079 rows with its break rows) and names it: the
+  SHA-256 of the projector file's identity, the resized size and the resized pixels; for Pixtral's, of
+  the picture as it came with its size, and the resized size. Pixtral's `f32` pixels
+  would be four times the bytes of a picture it hardly enlarges (27 MiB instead of 6.7 for 1540 x
+  1540), in memory `--ram` does not count, so the picture stays as it came, shared with the request, and
+  the first unit of its tower job resizes it, over at most eight threads; one that shrinks to less
+  than its own bytes is kept resized (`ares_runtime::Pixels`).
 - Counting a prompt (`count_tokens`, `/tokenize`) takes the rows from the size rule without
-  resizing.
+  resizing, break rows included.
 - Conversation boundaries ([sequence-state.md](sequence-state.md#where-the-parts-of-a-conversation-end))
-  are found on a rendering with one pad per image and moved behind the rows.
+  are found on a rendering with one pad per image and moved behind the rows. The marks of a message's
+  start and end lie inside those of its images too, so that a template that asks how a text starts or
+  ends still finds the picture; the message starts at the first and ends at the last of them.
 
 **3. The conductor** (`ares-runtime`, "Images" in its module documentation) keeps each request's
 images (`ImageSpan`, `Spans`) and its cells' names.
@@ -402,8 +467,10 @@ images (`ImageSpan`, `Spans`) and its cells' names.
   position: `(p, p, p)` for text, `(p, p + j / nx, p + j % nx)` for row `j` of an image at `p`;
   the text after an image continues `max(nx, ny)` on (the row's cell stays in the record's row
   extras). An image whose projector gives its rows one position each
-  (`ImagePositions::Sequential`, Muse Glimmer's) has `(p + j, p + j, p + j)`, and the text after
-  it continues at `p + nx ny`.
+  (`ImagePositions::Sequential`, Muse Glimmer's and Pixtral's) has `(p + j, p + j, p + j)`, and
+  the text after it continues at `p` plus its rows (`p + nx ny`, or `p + nx ny + ny - 1` with
+  Pixtral's break rows). A Pixtral image's maximum rows are `max_cells + min(n_side, max_cells) -
+  1` (3079 at 3025 cells), the bound of the scratch and of `Vision::max_rows`.
 
 **4. The part that embeds** (`blocks::rows::splice`) copies the staged rows over the rows it
 gathered, before the first layer reads them: on one device, the first device of a layer split,
@@ -414,11 +481,15 @@ micro-batch of a prompt read layer by layer ([flash-next-prompts.md](flash-next-
 record, a pass's micro-batches) carry the rows' rotary positions. Flash-Next's n-gram embedding
 hashes an image cell's pad token, which is `ple.image_token_id` (the model refuses a projector
 when the two differ). A dense Qwen4 (#321, the dense pipeline) splices into the row it then puts
-into every stream (`Part::enqueue_input`), as its tokens' rows are.
+into every stream (`Part::enqueue_input`), as its tokens' rows are. For `nemochonk` the mixture's
+splice runs before `stream_write`, which writes every row into its three streams before block 0,
+as llama.cpp's `build_trunk` repeats the embedding there; the block's early router reads those
+streams, so it reads the picture's rows, not the pad tokens' embedding.
 
 **5. The prefix cache** names an image's cells by image and row (`cell_name`: top bit set, 63
 bits mixed from the image's name and the row), in the 64-bit names the chain hashes, tails, the
-RAM level and the SSD store take; a text cell's name is its token. A conversation that sends its
+RAM level and the SSD store take; a text cell's name is its token. Pixtral's break rows are rows
+of the image and have cell names of their own. A conversation that sends its
 image again every turn resumes from the cache. A replay of cached image cells takes their rows
 from the image store, or runs the tower again when the store let them go. The image store is not
 kept on SSD, so a conversation resumed after a restart runs the tower once for each image whose
@@ -447,5 +518,8 @@ from there.
 The MTP block writes its keys and runs its chain links at the rotary positions of the step's rows,
 as the model's attention does (`blocks::mtp::Driver::set_rotary`), but reads an image cell as the
 pad token's embedding, where llama.cpp hands the draft context the image's rows. The DFlash
-drafter takes the cells as positions. Only the acceptance of drafts after an image can suffer:
-what is accepted is the main model's pick.
+drafter takes the cells as positions. Only the acceptance of drafts after an image can suffer: what
+is accepted is the main model's pick. On Mistral 5 Nano it did not in
+[two loads](../experiments/mistral-5-nano.md#images). The block follows a step's rows at the start of
+the next step, when the runtime's image stage holds other rows, so the pictures' rows would need a
+buffer that lives a step longer; the test of it in `nemochonk_mtp` is ignored until then.

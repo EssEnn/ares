@@ -30,6 +30,8 @@
 //!   the same way); `[IMG_END]` is the text marker `mtmd` writes once after
 //!   the image (`mtmd.cpp:1239-1248`, `:2278-2279`), with no opening marker.
 
+use std::sync::Mutex;
+
 use crate::nemochonk::vision::Config;
 use crate::qwen3vl::error::{Error, Result};
 
@@ -52,6 +54,21 @@ pub const IMG_END: &str = "[IMG_END]";
 /// 2116 tokens (`tools/mtmd/mtmd-model.h:297-300`), where 1540 x 1540 becomes
 /// 1288 x 1288; Ares keeps the maker's 3025 and gives 1540 x 1540.
 pub fn target_size(config: &Config, width: usize, height: usize) -> Result<(usize, usize)> {
+    target_size_with_limit(config, usize::MAX / config.align(), width, height)
+}
+
+/// [`target_size`], then cut to at most `max_cells` merged cells (`align` x `align` pixels each)
+/// as llama.cpp's `calc_size_preserved_ratio` and `limit_long_edge` do with
+/// `image_max_pixels = max_cells * align^2` (`tools/mtmd/mtmd-image.cpp:183-233`): when the
+/// aligned size covers more, both sides are scaled by the square root of the excess and rounded
+/// down to a whole number of cells (at least one), and the longer side is cut to the most cells
+/// that fit the shorter one.
+pub fn target_size_with_limit(
+    config: &Config,
+    max_cells: usize,
+    width: usize,
+    height: usize,
+) -> Result<(usize, usize)> {
     let image = |problem: &str| Error::Image { width, height, problem: problem.to_owned() };
     if width == 0 || height == 0 {
         return Err(image("has no pixels"));
@@ -70,7 +87,19 @@ pub fn target_size(config: &Config, width: usize, height: usize) -> Result<(usiz
     }
     let align = config.align();
     let up = |side: usize| side.div_ceil(align) * align;
-    Ok((up(w), up(h)))
+    let (mut cw, mut ch) = (up(w), up(h));
+    let max_pixels = max_cells.saturating_mul(align).saturating_mul(align);
+    if max_cells > 0 && cw.saturating_mul(ch) > max_pixels {
+        let beta = ((w as f64 * h as f64) / max_pixels as f64).sqrt();
+        let floor = |side: usize| (side as f64 / beta) as usize / align * align;
+        cw = floor(w).max(align);
+        ch = floor(h).max(align);
+        if cw.saturating_mul(ch) > max_pixels {
+            let (long, short) = if cw > ch { (&mut cw, ch) } else { (&mut ch, cw) };
+            *long = (max_pixels / short / align * align).max(align);
+        }
+    }
+    Ok((cw, ch))
 }
 
 /// The filter of one direction of the OpenCV bicubic resize: for each output
@@ -103,6 +132,10 @@ fn filters(input: usize, output: usize) -> Vec<Filter> {
         .collect()
 }
 
+/// The most threads a resize takes, and the values of the result that are worth one.
+const MAX_RESIZE_THREADS: usize = 8;
+const MIN_RESIZE_VALUES: usize = 1 << 18;
+
 /// Resizes 8-bit RGB pixels to `out_width` x `out_height` as llama.cpp's
 /// OpenCV bicubic does (`mtmd_image_f32::resize_bicubic_opencv`,
 /// `tools/mtmd/mtmd-image.cpp:37-93`): four taps with `a = -0.75` and clamped
@@ -124,11 +157,24 @@ pub fn resize(
     if (out_width, out_height) == (width, height) {
         return rgb.iter().map(|v| f32::from(*v) / 255.0).collect();
     }
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let values = out_width * out_height * 3;
+    let threads = threads.min(MAX_RESIZE_THREADS).min(values.div_ceil(MIN_RESIZE_VALUES));
+    resize_over(threads, rgb, (width, height), (out_width, out_height))
+}
+
+/// [`resize`] over at most `threads` threads, this one among them: a thread the system does not
+/// give leaves its part to the others.
+fn resize_over(
+    threads: usize,
+    rgb: &[u8],
+    (width, height): (usize, usize),
+    (out_width, out_height): (usize, usize),
+) -> Vec<f32> {
     let cols = filters(width, out_width);
     let rows = filters(height, out_height);
-    let mut out = Vec::with_capacity(out_width * out_height * 3);
-    for row in &rows {
-        for col in &cols {
+    let line = |row: &Filter, out: &mut [f32]| {
+        for (col, out) in cols.iter().zip(out.as_chunks_mut::<3>().0) {
             let mut rgb_out = [0.0f32; 3];
             for j in 0..4 {
                 for i in 0..4 {
@@ -139,11 +185,31 @@ pub fn resize(
                     }
                 }
             }
-            for v in rgb_out {
-                out.push(v / 255.0);
+            *out = rgb_out.map(|v| v / 255.0);
+        }
+    };
+    // Every line is its own: they go over a few threads, since the tower's job waits for them.
+    let mut out = vec![0.0f32; out_width * out_height * 3];
+    let per_thread = out_height.div_ceil(threads);
+    let parts = rows.chunks(per_thread).zip(out.chunks_mut(per_thread * out_width * 3));
+    let parts = Mutex::new(parts.collect::<Vec<_>>());
+    let next = || parts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).pop();
+    let work = || {
+        while let Some((rows, part)) = next() {
+            for (row, out) in rows.iter().zip(part.chunks_exact_mut(out_width * 3)) {
+                line(row, out);
             }
         }
-    }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            if std::thread::Builder::new().spawn_scoped(scope, work).is_err() {
+                break;
+            }
+        }
+        work();
+    });
+    drop(parts);
     out
 }
 
@@ -294,4 +360,22 @@ pub fn patch_rows(
         }
     }
     Ok((rows, order))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The parts of a resize are whoever's comes for them, so one thread alone, which is what is
+    /// left when the system gives no other, makes the picture eight make.
+    #[test]
+    fn a_resize_is_the_same_over_any_number_of_threads() {
+        let (from, to) = ((61usize, 40usize), (84usize, 56usize));
+        let rgb: Vec<u8> = (0..from.0 * from.1 * 3).map(|i| (i * 7919 % 256) as u8).collect();
+        let alone = resize_over(1, &rgb, from, to);
+        assert_eq!(alone, resize(&rgb, from.0, from.1, to.0, to.1));
+        for threads in [2, 5, 8, 100] {
+            assert_eq!(alone, resize_over(threads, &rgb, from, to), "{threads} threads");
+        }
+    }
 }

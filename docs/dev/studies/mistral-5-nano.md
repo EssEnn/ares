@@ -656,7 +656,8 @@ Steps 5, 6 and 7 do not depend on each other. Step 3 depends on nothing.
 **Step 12's CPU part is built.** `crates/model/src/nemochonk/vision` holds the pixtral projector's
 description, its weight table, the image's sizes, patches, positions, merge and row breaks, a
 made-up projector and the CPU reference; `crates/model/tests/nemochonk_vision.rs` and
-`nemochonk_vision_real.rs` test them. It is not wired into the server. Its CPU reference was
+`nemochonk_vision_real.rs` test them. The pass on a device and the serving are in
+[images.md](../architecture/images.md#pixtrals-projector). Its CPU reference was
 compared with llama.cpp 50283ac0 on the CPU (only the projector file, no language model):
 
 | Picture | Size (both) | Pixels | Rows, order, breaks | Row rel. RMS mean / median / worst |
@@ -668,7 +669,7 @@ compared with llama.cpp 50283ac0 on the CPU (only the projector file, no languag
 | 8 more (2000x700, 3000x2000, 1x1000, 4000x10 ...) | same | identical | not run | pixels only |
 
 Sizes, 33 pictures: 23 equal, 10 differ at llama.cpp's default (its 2116-token cap; Ares keeps
-3025). Kernels are still to come (`docs/dev/architecture/images.md`, "Pixtral's projector").
+3025).
 
 ### The tiny model
 
@@ -771,4 +772,3 @@ until somebody asks.
 - Whether llama.cpp loads the tiny model as planned. Its checks were read, not run.
 - Whether `crates/model/src/mixture/runtime/pass.rs` and `part/pass.rs` hold more than the assumptions above. They were
   read in part. Point 23 was found only in the check, so more may be there.
-- The image part beyond its header and llama.cpp's graph: the resizing rule and the tower's cost on these cards.

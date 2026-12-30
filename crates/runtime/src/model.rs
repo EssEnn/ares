@@ -561,7 +561,7 @@ pub struct GraphCounts {
 
 /// A prompt as the model's tokens, where the parts of a conversation end in
 /// them ([`Model::encode_with_boundaries`]), and the images in it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EncodedPrompt {
     /// An image's cells carry the model's pad token.
     pub tokens: Vec<u32>,
@@ -749,7 +749,15 @@ pub trait Model: Send + Sync + 'static {
     /// a place (an edited message, an older tool result cut, a new
     /// conversation with the same system prompt) replays only the rows from
     /// there. The chat template knows the places; the default knows none.
-    fn encode_with_boundaries(&self, prompt: &Prompt) -> Result<EncodedPrompt, EngineError> {
+    ///
+    /// The engine refuses a prompt of `limit` tokens or more. A model may refuse it here with
+    /// [`EngineError::ContextOverflow`], before work that such a prompt is not worth (its images
+    /// made ready).
+    fn encode_with_boundaries(
+        &self,
+        prompt: &Prompt,
+        _limit: u32,
+    ) -> Result<EncodedPrompt, EngineError> {
         Ok(EncodedPrompt { tokens: self.encode(prompt)?, ..EncodedPrompt::default() })
     }
 

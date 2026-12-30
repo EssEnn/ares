@@ -216,6 +216,26 @@ fn check_preset_says_ok_for_a_preset_the_server_would_start_on() {
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
 }
 
+/// A projector by name that is still to be fetched keeps nothing else from being checked.
+#[test]
+fn check_preset_checks_a_model_whose_projector_is_not_there_yet() {
+    let file = preset(
+        "check-projector",
+        "[*]\nmodels-dir = DIR/models\nmmproj = mistral-5-nano\nimage-max-tokens = 512\n\
+         [good]\nmodel = DIR/host.gguf\n[bad]\nmodel = DIR/toy.gguf\n\
+         [other]\nmodel = DIR/qwen.gguf\n",
+    );
+    let qwen = GgufBuilder::new().str("general.architecture", "qwen35");
+    qwen.tensor_f32("w", &[1], &[0.0]).write(file.with_file_name("qwen.gguf")).unwrap();
+    let output = ares(&["--check-preset", file.to_str().unwrap()]);
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said.lines().count(), 2, "{said}");
+    assert!(said.contains("[bad]") && said.contains("architecture 'toy'"), "{said}");
+    // Nor from being held to the projector, though it is not there.
+    assert!(said.contains("[other]") && said.contains("the projector of Mistral 5 Nano"), "{said}");
+}
+
 #[test]
 fn check_preset_names_every_problem_with_its_section_and_exits_with_1() {
     let file = preset(

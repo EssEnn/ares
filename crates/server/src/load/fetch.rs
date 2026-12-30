@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use ares_core::units::Bytes;
 use ares_gguf::Gguf;
-use ares_hub::{Dir, FetchError, File, Hub, Named, Progress, Quant, Source, TableChoice};
+use ares_hub::{Dir, FetchError, File, Hub, Kept, Named, Progress, Quant, Source, TableChoice};
 
 use super::{LoadError, drafters, refuse};
 use crate::names;
@@ -32,10 +32,38 @@ pub(super) fn fetch(
     patient: bool,
     stop: &AtomicBool,
 ) -> Result<(), LoadError> {
-    if names::missing(options).is_some() {
+    // What the options say of the projector is checked before the model's first byte.
+    names::named_mmproj(options)?;
+    if names::model_missing(options).is_some() {
         model(hub, options, survey, stop)?;
     }
+    projector(hub, options, stop)?;
     drafters::fetch(hub, &names::resolve(options)?, patient, stop)
+}
+
+/// Fetches the image projector `--mmproj` names by model name, where it is not ready.
+fn projector(hub: &Hub, options: &LoadOptions, stop: &AtomicBool) -> Result<(), LoadError> {
+    let Some((named, single)) = names::named_mmproj(options)? else { return Ok(()) };
+    // A model by path says by its architecture whose projector it takes.
+    if options.named.is_none() {
+        let gguf = super::open(options)?;
+        names::projector_fits(options, gguf.architecture().ok_or(LoadError::NoArchitecture)?)?;
+    }
+    let dir = names::dir(options)?;
+    if dir.kept(&single.source, &single.file) == Kept::Ready {
+        return Ok(());
+    }
+    tracing::info!(
+        "{}: fetching its projector {} ({} of {} at {}, sha256 checked) into {}",
+        named.title,
+        single.file.path,
+        Bytes(single.file.bytes),
+        single.source.repository,
+        single.source.revision,
+        dir.repository(&single.source).display()
+    );
+    get(hub, &dir, &single.source, &[&single.file], stop)
+        .map_err(|e| refuse(format!("--mmproj {}: {e}", single.file.path)))
 }
 
 /// Fetches the files of the model by name of `options` that are not there. Whatever of the options no
@@ -304,12 +332,15 @@ mod tests {
             mtp_by_default: true,
             older_mtp: &[],
             dflash: Some(drafter()),
+            mmproj: Some(Single { source: SOURCE, file: file("mmproj.gguf", 40, 10).0 }),
             tables: &[],
             family: real.family,
             shape: real.shape,
             types: real.types,
         };
-        (Box::leak(Box::new(named)), files)
+        let named: &'static Named = Box::leak(Box::new(named));
+        files.push((&named.mmproj.as_ref().unwrap().file, file("mmproj.gguf", 40, 10).1));
+        (named, files)
     }
 
     /// Two 12 GiB cards and 31 GiB of RAM.
@@ -389,6 +420,48 @@ mod tests {
         let resolved = names::resolve(&w.options).unwrap();
         assert!(resolved.model.ends_with("someone/Model-GGUF/UD-Q4_K_XL.gguf"));
         assert_eq!(resolved.name.as_deref(), Some("tiny"));
+        assert_eq!(w.server.requests(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_projector_by_name_is_fetched_when_the_model_is_there_and_resolved_to_its_file() {
+        let mut w = world("projector");
+        w.fetch().unwrap();
+        w.server.requests();
+        w.options.mmproj = Some(std::path::PathBuf::from("tiny"));
+        let said = names::missing(&w.options).expect("the projector is missing");
+        assert!(said.contains("projector mmproj.gguf"), "{said}");
+        w.fetch().unwrap();
+        let projector = w.named.mmproj.as_ref().unwrap();
+        assert_eq!(w.dir.kept(&projector.source, &projector.file), Kept::Ready);
+        assert_eq!(names::missing(&w.options), None);
+        let resolved = names::resolve(&w.options).unwrap();
+        assert_eq!(resolved.mmproj, Some(w.dir.path(&projector.source, &projector.file)));
+        let requests = w.server.requests();
+        assert!(requests.iter().any(|head| head.contains("mmproj.gguf")), "{requests:?}");
+        w.fetch().unwrap();
+        assert_eq!(w.server.requests(), Vec::<String>::new(), "a second start asks for nothing");
+    }
+
+    #[test]
+    fn a_projector_of_another_model_is_refused_before_a_request() {
+        let mut w = world("other-projector");
+        w.options.mmproj = Some(std::path::PathBuf::from("mistral-5-nano"));
+        let error = w.fetch().unwrap_err();
+        assert!(error.contains("it is the projector of Mistral 5 Nano"), "{error}");
+        // The same for a model by path, by its architecture.
+        let path = w.dir.path(&SOURCE, &file("mine.gguf", 1, 1).0);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = ares_gguf::GgufBuilder::new().str("general.architecture", "qwen35").build();
+        std::fs::write(&path, bytes).unwrap();
+        w.options.named = None;
+        w.options.model = path;
+        let error = w.fetch().unwrap_err();
+        assert!(error.contains("the model file is of qwen35"), "{error}");
+        // And one that cannot be opened is an error of its own.
+        w.options.model = w.options.model.with_file_name("none.gguf");
+        let error = w.fetch().unwrap_err();
+        assert!(error.contains("cannot open the model"), "{error}");
         assert_eq!(w.server.requests(), Vec::<String>::new());
     }
 

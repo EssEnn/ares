@@ -45,18 +45,46 @@ pub enum ImagePositions {
     Sequential,
 }
 
+/// The pixels of an image as its projector's tower reads them: red, green and
+/// blue, row by row.
+#[derive(Clone, PartialEq)]
+pub enum Pixels {
+    /// The resized image, a byte a value.
+    Bytes(Vec<u8>),
+    /// The resized image in `f32`, for a projector whose resize rounds nothing
+    /// (Mistral 5 Nano's).
+    Floats(Vec<f32>),
+    /// The image as it came, of `width` x `height` pixels of a byte a value,
+    /// which the tower's job resizes: smaller than [`Pixels::Floats`] would be,
+    /// and shared with the request.
+    Source { width: u32, height: u32, rgb: Arc<Vec<u8>> },
+}
+
+impl Pixels {
+    /// The bytes they hold.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Pixels::Bytes(bytes) => bytes.len(),
+            Pixels::Floats(values) => values.len() * 4,
+            Pixels::Source { rgb, .. } => rgb.len(),
+        }
+    }
+}
+
 /// An image as the tower takes it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct ImageInput {
     pub name: ImageName,
-    /// The resized image: `width * height` pixels of three bytes (red, green,
-    /// blue), row by row.
+    /// The size of the resized image in pixels.
     pub width: u32,
     pub height: u32,
-    pub pixels: Vec<u8>,
+    pub pixels: Pixels,
     /// Its rows: `nx` across, `ny` down.
     pub nx: u32,
     pub ny: u32,
+    /// Whether a row between two lines of cells is a row of the image (after every line but
+    /// the last), as Mistral 5 Nano's projector writes it.
+    pub breaks: bool,
     /// How its rows take rotary positions.
     pub positions: ImagePositions,
 }
@@ -70,6 +98,17 @@ impl std::fmt::Debug for ImageInput {
             .field("nx", &self.nx)
             .field("ny", &self.ny)
             .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Pixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let form = match self {
+            Pixels::Bytes(_) => "Bytes",
+            Pixels::Floats(_) => "Floats",
+            Pixels::Source { .. } => "Source",
+        };
+        write!(f, "{form}({} bytes)", self.bytes())
     }
 }
 
@@ -97,9 +136,11 @@ pub(crate) fn short_name(name: &ImageName) -> String {
 }
 
 impl ImageInput {
-    /// The image's rows, which is the cells it takes.
+    /// The image's rows, which is the cells it takes: `nx * ny`, and with [`ImageInput::breaks`]
+    /// one break row after every line but the last, `nx * ny + ny - 1`.
     pub fn rows(&self) -> u32 {
-        self.nx * self.ny
+        let cells = self.nx * self.ny;
+        if self.breaks { cells + self.ny.saturating_sub(1) } else { cells }
     }
 
     /// What the image advances the rotary position by.
@@ -112,7 +153,7 @@ impl ImageInput {
 }
 
 /// An image in a prompt: its rows take the cells `first..first + rows`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ImageSpan {
     pub first: u32,
     pub image: Arc<ImageInput>,
@@ -127,7 +168,7 @@ impl ImageSpan {
 
 /// The images of a sequence, in the order of their cells, and the rotary
 /// positions they give.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spans {
     spans: Vec<ImageSpan>,
     /// Per span, what the images before it took from the rotary position:
@@ -292,9 +333,10 @@ mod tests {
             name: [seed; 32],
             width: nx * 32,
             height: ny * 32,
-            pixels: Vec::new(),
+            pixels: Pixels::Bytes(Vec::new()),
             nx,
             ny,
+            breaks: false,
             positions: ImagePositions::Grid,
         })
     }
@@ -369,6 +411,34 @@ mod tests {
         for cell in 0..30 {
             assert_eq!(alone.rotary(cell), [cell; 3]);
         }
+    }
+
+    /// An image with a break row after each line but the last takes `nx * ny + ny - 1`
+    /// cells: its rows take consecutive rotary positions and the text after it continues
+    /// behind them; its cell names cover every row, breaks included.
+    #[test]
+    fn an_image_with_breaks_takes_a_row_per_cell_and_break() {
+        let input = Arc::new(ImageInput {
+            name: [5; 32],
+            width: 3 * 28,
+            height: 4 * 28,
+            pixels: Pixels::Bytes(Vec::new()),
+            nx: 3,
+            ny: 4,
+            breaks: true,
+            positions: ImagePositions::Sequential,
+        });
+        assert_eq!(input.rows(), 3 * 4 + 3);
+        assert_eq!(input.advance(), 15);
+        let spans = Spans::new(vec![ImageSpan { first: 2, image: input.clone() }]);
+        for j in 0..15u32 {
+            assert_eq!(spans.rotary(2 + j), [2 + j; 3], "row {j}");
+        }
+        assert_eq!(spans.rotary(17), [17; 3], "the text after the image");
+        assert_eq!(spans.shift(17), 0);
+        let names: Vec<u64> = (0..input.rows()).map(|j| cell_name(&input.name, j)).collect();
+        assert!(names.iter().all(|n| n >> 63 == 1));
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), 15);
     }
 
     #[test]
