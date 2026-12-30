@@ -110,9 +110,10 @@ enum Traced {
 }
 
 impl Trace {
-    /// Where the prompt that follows the request `turn` (counting from 0) parts
-    /// from the prompt and the tokens of that request.
-    fn parting(&self, turn: usize, tokenizer: &Tokenizer) -> String {
+    /// The sequence of the request `turn` (its prompt and the tokens after it),
+    /// the prompt of the request after it, and the length of that request's
+    /// prompt.
+    fn compared(&self, turn: usize) -> (Vec<u32>, Vec<u32>, usize) {
         let events = self.0.lock().unwrap();
         let (mut prompts, mut generated): (Vec<&Vec<u32>>, Vec<Vec<u32>>) =
             (Vec::new(), Vec::new());
@@ -122,17 +123,41 @@ impl Trace {
                     prompts.push(prompt);
                     generated.push(Vec::new());
                 }
-                Traced::Token(token) => generated.last_mut().expect("a prompt first").push(*token),
+                // A token before the first prompt belongs to no request.
+                Traced::Token(token) => {
+                    if let Some(tokens) = generated.last_mut() {
+                        tokens.push(*token);
+                    }
+                }
             }
         }
         let mut sequence = prompts[turn].clone();
         sequence.extend(&generated[turn]);
-        let next = prompts[turn + 1];
-        let kept = sequence.iter().zip(next).take_while(|(a, b)| a == b).count();
+        (sequence, prompts[turn + 1].clone(), prompts[turn].len())
+    }
+
+    /// How many tokens of the sequence of request `turn` the prompt after it
+    /// repeats, and how long that sequence is.
+    fn kept(&self, turn: usize) -> (usize, usize) {
+        let (sequence, next, _) = self.compared(turn);
+        let kept = sequence.iter().zip(&next).take_while(|(a, b)| a == b).count();
+        (kept, sequence.len())
+    }
+
+    /// Where the prompt that follows the request `turn` (counting from 0) parts
+    /// from the prompt and the tokens of that request.
+    fn parting(&self, turn: usize, tokenizer: &Tokenizer) -> String {
+        let (sequence, next, prompt_len) = self.compared(turn);
+        let kept = sequence.iter().zip(&next).take_while(|(a, b)| a == b).count();
         let words = |ids: &[u32]| {
             let ids = &ids[kept.saturating_sub(4)..ids.len().min(kept + 4)];
             ids.iter()
-                .map(|id| String::from_utf8_lossy(tokenizer.piece(*id, true).unwrap()).into_owned())
+                .map(|id| {
+                    format!(
+                        "{id}={:?}",
+                        String::from_utf8_lossy(tokenizer.piece(*id, true).unwrap())
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         format!(
@@ -140,11 +165,67 @@ impl Trace {
              the prompt); there the sequence goes on {:?} and the prompt {:?}",
             turn + 1,
             sequence.len(),
-            prompts[turn].len(),
+            prompt_len,
             words(&sequence),
-            words(next)
+            words(&next)
         )
     }
+}
+
+#[test]
+fn the_parting_message_ignores_tokens_before_the_first_prompt_and_counts_requests() {
+    let file = ares_testing::synthetic::qwen35_file(
+        ares_model::qwen35::synthetic::Shape::served_printable(),
+    );
+    let tokenizer = Tokenizer::from_gguf(&Gguf::open(&file).unwrap()).unwrap();
+    let trace = Trace::default();
+    {
+        let mut events = trace.0.lock().unwrap();
+        // Tokens before any prompt.
+        events.push(Traced::Token(250));
+        events.push(Traced::Token(251));
+        // A warm-up request asked before the conversation: prompt and reply.
+        events.push(Traced::Prompt(vec![1, 2]));
+        events.push(Traced::Token(3));
+        events.push(Traced::Token(4));
+        // Turn 1: its prompt repeats the warm-up's sequence, and its reply parts at 12.
+        events.push(Traced::Prompt(vec![1, 2, 3, 4, 5]));
+        for token in [10, 11, 12] {
+            events.push(Traced::Token(token));
+        }
+        // Turn 2: repeats turn 1's prompt and two tokens of its reply, then parts.
+        events.push(Traced::Prompt(vec![1, 2, 3, 4, 5, 10, 11, 99]));
+        for token in [20, 21] {
+            events.push(Traced::Token(token));
+        }
+        // Turn 3: repeats the whole sequence of turn 2.
+        events.push(Traced::Prompt(vec![1, 2, 3, 4, 5, 10, 11, 99, 20, 21, 30]));
+    }
+    let warm = trace.parting(0, &tokenizer);
+    assert!(
+        warm.contains(
+            "the prompt after request 1 repeats 4 of the 4 tokens before it \
+                       (2 of them the prompt)"
+        ),
+        "{warm}"
+    );
+    let parts = trace.parting(1, &tokenizer);
+    assert!(
+        parts.contains(
+            "the prompt after request 2 repeats 7 of the 8 tokens before it \
+                        (5 of them the prompt)"
+        ),
+        "{parts}"
+    );
+    assert!(parts.contains("12=") && parts.contains("99="), "{parts}");
+    let whole = trace.parting(2, &tokenizer);
+    assert!(
+        whole.contains(
+            "the prompt after request 3 repeats 10 of the 10 tokens before it \
+                        (8 of them the prompt)"
+        ),
+        "{whole}"
+    );
 }
 
 /// The model with another chat template: everything is the model's own but the
@@ -202,7 +283,6 @@ impl Model for Templated {
         Some(self.format.clone())
     }
     fn piece(&self, token: u32, text: &mut Vec<u8>) {
-        self.trace.0.lock().unwrap().push(Traced::Token(token));
         self.inner.piece(token, text);
     }
     fn context(&self) -> ContextSpec {
@@ -297,6 +377,8 @@ struct Server {
     path: PathBuf,
     /// How many requests the engine has reported.
     reported: usize,
+    /// The token the template writes at the end of a turn.
+    end_token: u32,
 }
 
 /// What a request came to.
@@ -341,6 +423,8 @@ impl Server {
         };
         let gguf = Gguf::open(path).unwrap();
         let tokenizer = Tokenizer::from_gguf(&gguf).unwrap();
+        let end_token =
+            tokenizer.special_token_id("<|im_end|>").expect("the template's end of a turn");
         let qwen = Arc::new(
             Dense::new(gguf, tokenizer, "q", &Spread::Single, options, 8192)
                 .unwrap()
@@ -383,7 +467,7 @@ impl Server {
         let runtime = Arc::new(Runtime::start(model, Box::new(executor), config).unwrap());
         let app = gpu::router(runtime.clone()).await;
         let reported = runtime.snapshot().expect("the engine runs").requests.len();
-        Self { runtime, app, trace, path: path.to_path_buf(), reported }
+        Self { runtime, app, trace, path: path.to_path_buf(), reported, end_token }
     }
 
     async fn post(&self, body: &Value) -> (u16, String) {
@@ -394,6 +478,12 @@ impl Server {
     fn parting(&self, turn: usize) -> String {
         let tokenizer = Tokenizer::from_gguf(&Gguf::open(&self.path).unwrap()).unwrap();
         self.trace.parting(turn, &tokenizer)
+    }
+
+    /// How many tokens of the sequence of request `turn` the prompt after it
+    /// repeats, and how long that sequence is.
+    fn kept(&self, turn: usize) -> (usize, usize) {
+        self.trace.kept(turn)
     }
 
     /// One metric of `/metrics`.
@@ -412,6 +502,7 @@ impl Server {
     async fn ask(&mut self, messages: &[Value], stream: bool, limit: u32) -> Answer {
         let mut body = json!({
             "model": "q", "messages": messages, "max_tokens": limit, "temperature": 0,
+            "logprobs": true, "top_logprobs": 0,
         });
         if stream {
             body["stream"] = json!(true);
@@ -419,7 +510,15 @@ impl Server {
         }
         let (status, text) = self.post(&body).await;
         assert_eq!(status, 200, "{text}");
-        let (content, reasoning, finish, usage) = if stream {
+        let ids = |logprobs: &Value| -> Vec<u32> {
+            logprobs["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|token| token["id"].as_u64().map(|id| id as u32))
+                .collect()
+        };
+        let (content, reasoning, finish, usage, tokens) = if stream {
             let chunks: Vec<Value> = text
                 .lines()
                 .filter_map(|line| line.strip_prefix("data: "))
@@ -438,7 +537,12 @@ impl Server {
                 .unwrap()
                 .to_owned();
             let usage = chunks.last().unwrap()["usage"].clone();
-            (delta("content"), delta("reasoning_content"), finish, usage)
+            let tokens = chunks
+                .iter()
+                .filter_map(|chunk| chunk["choices"].get(0))
+                .flat_map(|choice| ids(&choice["logprobs"]))
+                .collect();
+            (delta("content"), delta("reasoning_content"), finish, usage, tokens)
         } else {
             let body: Value = serde_json::from_str(&text).unwrap();
             let choice = &body["choices"][0];
@@ -447,6 +551,7 @@ impl Server {
                 choice["message"]["reasoning_content"].as_str().unwrap_or_default().to_owned(),
                 choice["finish_reason"].as_str().unwrap().to_owned(),
                 body["usage"].clone(),
+                ids(&choice["logprobs"]),
             )
         };
         // The engine reports a request when it has ended it.
@@ -460,6 +565,14 @@ impl Server {
             assert!(begun.elapsed() < Duration::from_secs(20), "the engine never reported");
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
+        {
+            let mut events = self.trace.0.lock().unwrap();
+            events.extend(tokens.iter().copied().map(Traced::Token));
+            // The token that ends a generation is not among the logprobs.
+            if finish == "stop" {
+                events.push(Traced::Token(self.end_token));
+            }
+        }
         Answer { content, reasoning, finish, usage, report }
     }
 }
@@ -563,6 +676,7 @@ async fn a_conversation_whose_client_sends_the_reasoning_back_computes_only_the_
     let mut server = Server::start(&model, Some(&template)).await;
     let mut stopped = 0;
     let mut turns = 0;
+    let mut expected_replayed = 0u64;
     for kind in [Kind::Short, Kind::Long] {
         let first = server.reported;
         let answers = conversation(&mut server, kind, true).await;
@@ -587,20 +701,60 @@ async fn a_conversation_whose_client_sends_the_reasoning_back_computes_only_the_
         // whether the model ended it or the limit of tokens did: the whole sequence of
         // that turn is cached but the last token, which is generated and never
         // computed; nothing is replayed; and what is computed is the new message and
-        // what the template writes around it.
+        // what the template writes around it. A reply whose white space the template
+        // trims parts earlier: then the cache keeps the place where it parts, and
+        // replays the rows since the page boundary at or before it, where every
+        // page of these conversations has its checkpoint.
         for turn in 1..3 {
             let (before, now) = (&answers[turn - 1], &answers[turn]);
             let sequence = before.prompt() + before.completion();
             let at = turn + 1;
-            if now.cached() != sequence - 1 {
-                panic!(
-                    "turn {at}: {} tokens are cached, not the {} of the turn before: {}",
-                    now.cached(),
-                    sequence - 1,
+            let (kept, traced) = server.kept(first + turn - 1);
+            assert_eq!(
+                traced as u64, sequence,
+                "turn {at}: the trace holds {traced} tokens, not the {sequence} of the turn before"
+            );
+            if !real {
+                // The made-up model writes nothing the template trims.
+                assert_eq!(
+                    kept as u64,
+                    sequence,
+                    "turn {at}: the made-up model parts from the next prompt: {}",
                     server.parting(first + turn - 1)
                 );
             }
-            assert_eq!(now.report.replayed_rows, 0, "turn {at}: nothing is replayed");
+            let expected = (kept as u64).min(sequence - 1);
+            if now.cached() != expected {
+                panic!(
+                    "turn {at}: {} tokens are cached, not the {expected} that the prompt \
+                     repeats (of {sequence}): {}",
+                    now.cached(),
+                    server.parting(first + turn - 1)
+                );
+            }
+            if kept as u64 >= sequence - 1 {
+                assert_eq!(now.report.replayed_rows, 0, "turn {at}: nothing is replayed");
+            } else {
+                let checkpoint = now.cached() / u64::from(PAGE) * u64::from(PAGE);
+                assert_eq!(
+                    u64::from(now.report.replayed_rows),
+                    now.cached() - checkpoint,
+                    "turn {at}: the replay is the rows since the checkpoint at {checkpoint}"
+                );
+                assert!(
+                    u64::from(now.report.replayed_rows) < u64::from(PAGE),
+                    "turn {at}: a replay is less than a page: {:?}",
+                    now.report
+                );
+                expected_replayed += u64::from(now.report.replayed_rows);
+                eprintln!(
+                    "RES turn {at}: the prompt parts at {kept} of {sequence} tokens \
+                     ({} cached, {} replayed from the checkpoint at {checkpoint}): {}",
+                    now.cached(),
+                    now.report.replayed_rows,
+                    server.parting(first + turn - 1)
+                );
+            }
             assert_eq!(
                 u64::from(now.report.computed_rows),
                 now.prompt() - now.cached(),
@@ -614,11 +768,13 @@ async fn a_conversation_whose_client_sends_the_reasoning_back_computes_only_the_
         }
     }
     if real {
-        assert!(stopped >= 1, "{stopped} of {turns} replies ended with the end token");
+        // Both ends of a reply are wanted here, but a small model may think up to the limit
+        // in all six; that says nothing about the cache.
+        eprintln!("RES {stopped} of {turns} replies ended with the end token");
     }
-    // The counters say the same: the cache was used four times, and nothing was
-    // replayed in the whole run.
-    assert_eq!(server.metric("replayed_rows_total").await, 0);
+    // The counters say the same: the cache was used four times, and rows were
+    // replayed only where a prompt parted from the turn before.
+    assert_eq!(server.metric("replayed_rows_total").await, expected_replayed);
     assert!(server.metric("prefix_hits_total").await >= 4);
     assert_eq!(server.metric("requests_finished_total").await, 6);
 }
