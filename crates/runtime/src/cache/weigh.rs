@@ -166,7 +166,7 @@ impl Cache {
         let (mut held, mut bytes) = (Holding::default(), 0);
         for (_, text) in texts {
             let pages = self.pages_of(text.end, &tails, &taken);
-            let mut with = held;
+            let mut with = held.clone();
             pages.iter().for_each(|page| with.add(self.holds_of(pool, *page)));
             let with_bytes = self.kept_bytes(&with);
             // One that holds nothing the tier could have stays.
@@ -189,17 +189,15 @@ impl Cache {
             now.kept.cells += text.cells;
         }
         now.kept.conversations = now.count;
-        // The texts that ended come first: what they hold beyond the floor is taken.
-        held.places = held.places.max(self.floor_places().into());
         // The slots that spare more than they do come first too: places that fitted beside all of
         // the tier are weighed again when the K and V of the prompt take that room
         // ([`PinnedRam::kept_is_short`]). On the 35B 26 of them stayed, 1.7 GB, and the next prompt
         // of 281 426 tokens took 7 % longer.
         let before;
-        (now.inside, before) = self.places_inside(steps, room.saturating_sub(bytes), read, &books);
+        (now.inside, before) = self.places_inside(steps, &held, room.saturating_sub(bytes), read);
         now.kept.before = now.kept.before.max(before);
-        held.places += u64::from(now.inside);
-        now.kept.own = self.own_bytes(&held);
+        // The texts that ended come first: what they hold beyond the floor is taken.
+        now.kept.own = self.own_bytes(&held, now.inside);
         now.unpriced = steps.a_row == 0.0 || books.drive_seconds().is_none();
         self.weighed = now;
         if let Some(ram) = &mut self.in_ram {
@@ -210,13 +208,16 @@ impl Cache {
     }
 
     /// The places beyond the floor's for checkpoints inside the prompts of the requests that run,
-    /// in `room` bytes: as many as each spare more than the experts they displace. And the bytes of
-    /// the tier whose slots spare more than the last of them.
-    fn places_inside(&self, steps: &Steps, room: u64, read: f64, books: &PinnedRam) -> (u32, u64) {
+    /// in `room` bytes beside the texts kept, which hold `held`: as many as each spare more than
+    /// the experts they displace. And the bytes of the tier whose slots spare more than the last of
+    /// them.
+    fn places_inside(&self, steps: &Steps, held: &Holding, room: u64, read: f64) -> (u32, u64) {
         // Before the tier has measured what its slots spare there is nothing to weigh against.
-        if !self.recurrent || steps.a_row == 0.0 || books.drive_seconds().is_none() {
+        let Some(books) = self.books.as_ref().filter(|_| self.recurrent) else { return (0, 0) };
+        let Some(drive) = books.drive_seconds().filter(|_| steps.a_row > 0.0) else {
             return (0, 0);
-        }
+        };
+        let texts = self.own_bytes(held, 0);
         let (mut places, mut above) = (0, 0);
         for running in &steps.running {
             let Some(rows) = self.prompt_rows(running.owner) else { continue };
@@ -227,7 +228,6 @@ impl Cache {
             }
             // A place outlasts the prompt, and the next one is read beside it: it pays for a whole
             // prompt of this length, however little of this one is left.
-            let drive = books.drive_seconds().unwrap_or(0.0);
             let read = read.max(rows as f64 / running.step_rows.max(1.0) * drive);
             for n in 1..=most {
                 let fewer = rows as f64 / (2 * n * (n + 1)) as f64;
@@ -238,7 +238,7 @@ impl Cache {
                     away: running.away.max(1.0),
                 };
                 let before = books.experts_above(text.worth(self.bytes, read)).unwrap_or(0);
-                if u64::from(places + 1) * self.bytes + before > room {
+                if self.own_bytes(held, places + 1) - texts + before > room {
                     break;
                 }
                 places += 1;
@@ -379,28 +379,43 @@ impl Cache {
         Holding {
             far: u64::from(far),
             pages: u64::from(entry.is_some_and(|entry| !entry.on_cards)),
-            places: u64::from(self.holds_checkpoint(hash)),
+            places: self.place_of(hash).into_iter().collect(),
         }
+    }
+
+    /// The place of the checkpoint of the page or tail `hash`.
+    fn place_of(&self, hash: ChainHash) -> Option<u32> {
+        let in_ram = self.in_ram.as_ref().and_then(|ram| ram.get(hash));
+        let in_ram = in_ram.and_then(|entry| entry.checkpoint.as_ref()).map(|held| held.place);
+        in_ram.or_else(|| self.index.checkpoint(hash).map(|id| id.0 as u32))
     }
 
     /// The bytes of `held`, whoever's they are.
     fn bytes_of(&self, held: &Holding) -> u64 {
         held.far * self.far.map_or(0, |far| far.page_bytes)
             + held.pages * self.in_ram.as_ref().map_or(0, RamLevel::page_bytes)
-            + held.places * self.bytes
+            + held.places.len() as u64 * self.bytes
     }
 
     /// The bytes of `held` that are not the prompt cache's floor's.
     fn kept_bytes(&self, held: &Holding) -> u64 {
-        held.far * self.far.map_or(0, |far| far.page_bytes) + self.own_bytes(held)
+        held.far * self.far.map_or(0, |far| far.page_bytes) + self.own_bytes(held, 0)
     }
 
-    /// Those of them that the cache booked itself: its checkpoints and its pages in RAM.
-    fn own_bytes(&self, held: &Holding) -> u64 {
+    /// Those of them that the cache booked itself: its checkpoints, with `inside` more places for
+    /// some inside a prompt, and its pages in RAM. The checkpoints count with the chunks they lie
+    /// in: a trim gives chunks up whole. Counted as if they lay side by side, those of three
+    /// conversations in as many chunks were kept in two, and the trim took the end of one of them,
+    /// which replayed all of its text (#483).
+    fn own_bytes(&self, held: &Holding, inside: u32) -> u64 {
         let pages = held.pages * self.in_ram.as_ref().map_or(0, RamLevel::page_bytes);
         let floor = u64::from(self.floor_places());
-        let places = self.places_bytes(held.places.max(floor)) - self.places_bytes(floor);
-        pages.saturating_sub(self.page_floor) + places
+        let count = held.places.len() as u64;
+        let chunks =
+            self.books.as_ref().and_then(|books| books.chunk_use(held.places.iter().copied()));
+        let places = (self.held_by(chunks.as_ref(), count))
+            .max(self.places_bytes(count.max(floor) + u64::from(inside)));
+        pages.saturating_sub(self.page_floor) + places - self.places_bytes(floor)
     }
 
     /// The bytes of the first `count` places as the books count them: whole chunks where places
@@ -413,18 +428,19 @@ impl Cache {
     }
 }
 
-/// How many far pages, pages in the level in RAM and checkpoints.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How many far pages and pages in the level in RAM, and which checkpoints.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Holding {
     far: u64,
     pages: u64,
-    places: u64,
+    /// The places of the checkpoints.
+    places: Vec<u32>,
 }
 
 impl Holding {
     fn add(&mut self, more: Self) {
         self.far += more.far;
         self.pages += more.pages;
-        self.places += more.places;
+        self.places.extend(more.places);
     }
 }

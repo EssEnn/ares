@@ -1638,6 +1638,25 @@ fn a_trim_gives_up_whole_chunks_and_no_checkpoint_in_vain() {
 }
 
 #[test]
+fn conversations_kept_above_the_tier_keep_the_chunks_their_checkpoints_lie_in() {
+    // Ten texts: the floor's two places in a chunk of their own, then two chunks of four. Three of
+    // the texts come back, one from each chunk. Counted as three places side by side they were kept
+    // in two chunks, and the trim took the end of one of them (#483).
+    let mut f = Following::with("kept-chunks", false, 16 * STATE);
+    let _places = f.ram.place_chunks(None, STATE, 16, 4 * STATE as usize);
+    let mut devices = Devices::default();
+    let ends: Vec<ChainHash> = (0..10).map(|i| *f.turn(i, 4).last().unwrap()).collect();
+    let kept = [ends[0], ends[3], ends[8]];
+    f.cache.ended.retain(|ended| kept.contains(ended.pages.last().unwrap()));
+    f.tier(&[(1 << 30, 1e-12)], 0.0);
+    let now = f.weigh(0.0);
+    assert_eq!((now.conversations, now.own), (3, 8 * STATE));
+    f.trimmed(&mut devices);
+    assert!(kept.iter().all(|end| f.cache.index.checkpoint(*end).is_some()));
+    assert!(!f.cache.weighing_is_due(f.steps));
+}
+
+#[test]
 fn a_long_prompt_gets_places_inside_it_that_spare_more_than_the_experts() {
     // A prompt read at 2 700 tokens a second in steps of 32 768, with checkpoints of 120 MB: how
     // many beyond the floor's by its length and the drive. Bytes are scaled to the test's.
@@ -1687,6 +1706,26 @@ fn places_inside_a_prompt_that_fitted_beside_the_experts_go_when_the_prompt_take
     assert!(f.cache.weighing_is_due(f.steps));
     assert_eq!(weigh(&mut f), 2);
     assert!(!f.cache.weighing_is_due(f.steps));
+}
+
+#[test]
+fn places_inside_a_prompt_that_share_chunks_are_not_weighed_at_every_step() {
+    // Places in chunks of four beside experts worth more than any of them, in the room of three to
+    // eleven. Counted one by one they were granted a part of a chunk, whose rest found no room.
+    for room in 3..12 {
+        let mut f = Following::with("inside-chunks", false, 32 * STATE);
+        let _places = f.ram.place_chunks(None, STATE, 32, 4 * STATE as usize);
+        f.cache.policy.prompt_interval = 8;
+        f.ram.want_experts(f.ram.limit() - room * STATE, 0);
+        f.ram.set_experts_worth(Some(crate::ExpertsWorth {
+            slots: [(1 << 30, 1.0)].into(),
+            drive: 1.0,
+        }));
+        f.cache.turn_starts(Owner(1), 1_000, &[]);
+        let running = vec![Running { owner: Owner(1), reads: true, away: 1.0, step_rows: 100.0 }];
+        f.cache.weigh(&f.pool, &Steps { ran: f.steps, prompts: 1.0, a_row: 1e-3, running });
+        assert!(!f.cache.weighing_is_due(f.steps), "room for {room} places");
+    }
 }
 
 #[test]
