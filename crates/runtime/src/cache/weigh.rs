@@ -82,8 +82,9 @@ pub(crate) struct Running {
 }
 
 /// How likely the next turn parts inside a prompt and not after it (an agent that cuts an old tool
-/// result, another question on a part of a document). Chosen by hand: with 1/8 a prompt of the 35B
-/// has three places inside it on a drive of 1.8 GB/s, with 1/16 one or two by the drive's last reads.
+/// result, another question on a part of a document). Chosen by hand, for no machine: how much a
+/// place spares and what the experts in its bytes do are measured. With 1/16 a long prompt had one
+/// or two places inside it, with 1/8 about three.
 const PARTS_INSIDE: f64 = 1.0 / 8.0;
 
 /// The conversations kept above the tier, as they were weighed last.
@@ -211,6 +212,10 @@ impl Cache {
     /// in `room` bytes beside the texts kept, which hold `held`: as many as each spare more than
     /// the experts they displace. And the bytes of the tier whose slots spare more than the last of
     /// them.
+    ///
+    /// With a level on SSD the price is the same, though a checkpoint that went may come back from
+    /// there: one that finds no place is not taken, and never reaches the drive. By the price of a
+    /// read from it, made-up agents with a drive took 1 % longer.
     fn places_inside(&self, steps: &Steps, held: &Holding, room: u64, read: f64) -> (u32, u64) {
         // Before the tier has measured what its slots spare there is nothing to weigh against.
         let Some(books) = self.books.as_ref().filter(|_| self.recurrent) else { return (0, 0) };

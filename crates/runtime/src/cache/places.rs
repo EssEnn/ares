@@ -256,8 +256,9 @@ impl Cache {
     }
 
     /// What the limit lacks of room for the places of the floor that hold nothing now, the first
-    /// ones, and for those granted for checkpoints inside a prompt ([`Cache::weigh`]): none of them is taken without it ([`Cache::free_place`]). The tier of experts gives
-    /// it ([`Model::make_room_for_places`]).
+    /// ones, and for those granted for checkpoints inside a prompt ([`Cache::weigh`]): none of them
+    /// is taken without it ([`Cache::free_place`]). The tier of experts gives it
+    /// ([`Model::make_room_for_places`]).
     ///
     /// [`Model::make_room_for_places`]: crate::Model::make_room_for_places
     pub(crate) fn floor_lacks(&self) -> u64 {
@@ -638,8 +639,11 @@ impl Cache {
     }
 
     /// The places for the saves inside the next step are about to be taken ([`Cache::reserve`]).
+    /// Those of a pass that is paused keep theirs, and what they are for.
     pub(crate) fn plan_saves(&mut self) {
-        self.due.clear();
+        if self.reserved.is_empty() {
+            self.due.clear();
+        }
     }
 
     /// A place for a checkpoint that a step saves inside its rows

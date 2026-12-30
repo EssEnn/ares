@@ -88,7 +88,8 @@ impl Conductor {
         });
         // Of those before a prompt's last message the last one is where another message parts. The
         // step takes all its places before it runs, and as such the others would push out what the
-        // steps before it left, which lies spread over the prompt (#483).
+        // steps before it left, which lies spread over the prompt (#483). That is only for taking
+        // places: the commit asks again what each is ([`Cache::incoming`]).
         let mut last = Vec::new();
         for (.., owner, incoming) in due.iter_mut().filter(|d| d.3 == Incoming::Before) {
             match last.contains(owner) {
