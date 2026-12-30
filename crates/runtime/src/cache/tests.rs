@@ -1729,6 +1729,26 @@ fn places_inside_a_prompt_that_share_chunks_are_not_weighed_at_every_step() {
 }
 
 #[test]
+fn places_inside_a_prompt_leave_the_room_of_the_slots_a_kept_conversation_ranks_below() {
+    // Of the tier all but the room of fourteen places spares more than the text that is kept, and
+    // less than places inside the prompt that is read. Weighed against the slots above themselves
+    // alone, the places took room of those above the text: what is kept stayed short, and the
+    // cache was weighed again at every step.
+    let mut f = Following::with("inside-kept", false, 32 * STATE);
+    f.cache.far = Some(FarPages { first: 3, page_bytes: PAGE });
+    f.turn(0, 8);
+    f.cache.policy.prompt_interval = 8;
+    let above = f.ram.limit() - 14 * STATE;
+    f.tier(&[(above, 25e-3 / STATE as f64), (14 * STATE, 1e-15)], 0.0);
+    f.cache.turn_starts(Owner(9), 100_000, &[]);
+    let running = vec![Running { owner: Owner(9), reads: true, away: 1.0, step_rows: 1e6 }];
+    f.cache.weigh(&f.pool, &Steps { ran: f.steps, prompts: 0.0, a_row: 1e-3, running });
+    assert_eq!((f.ram.kept().conversations, f.ram.kept().before), (1, above));
+    assert!(f.cache.weighed.inside > 3, "{} places", f.cache.weighed.inside);
+    assert!(!f.cache.weighing_is_due(f.steps));
+}
+
+#[test]
 fn a_conversation_pays_for_its_checkpoint_too() {
     // Six short texts beyond a floor of two places: a page of four rows and a checkpoint of four
     // pages each. The bytes of the pages alone made each of them look five times its worth.

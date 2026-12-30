@@ -194,9 +194,8 @@ impl Cache {
         // the tier are weighed again when the K and V of the prompt take that room
         // ([`PinnedRam::kept_is_short`]). On the 35B 26 of them stayed, 1.7 GB, and the next prompt
         // of 281 426 tokens took 7 % longer.
-        let before;
-        (now.inside, before) = self.places_inside(steps, &held, room.saturating_sub(bytes), read);
-        now.kept.before = now.kept.before.max(before);
+        (now.inside, now.kept.before) =
+            self.places_inside(steps, &held, room.saturating_sub(bytes), read, now.kept.before);
         // The texts that ended come first: what they hold beyond the floor is taken.
         now.kept.own = self.own_bytes(&held, now.inside);
         now.unpriced = steps.a_row == 0.0 || books.drive_seconds().is_none();
@@ -211,19 +210,28 @@ impl Cache {
     /// The places beyond the floor's for checkpoints inside the prompts of the requests that run,
     /// in `room` bytes beside the texts kept, which hold `held`: as many as each spare more than
     /// the experts they displace. And the bytes of the tier whose slots spare more than the last of
-    /// them.
+    /// them, or than a text kept (`before`).
     ///
     /// With a level on SSD the price is the same, though a checkpoint that went may come back from
     /// there: one that finds no place is not taken, and never reaches the drive. By the price of a
     /// read from it, made-up agents with a drive took 1 % longer.
-    fn places_inside(&self, steps: &Steps, held: &Holding, room: u64, read: f64) -> (u32, u64) {
+    fn places_inside(
+        &self,
+        steps: &Steps,
+        held: &Holding,
+        room: u64,
+        read: f64,
+        before: u64,
+    ) -> (u32, u64) {
         // Before the tier has measured what its slots spare there is nothing to weigh against.
-        let Some(books) = self.books.as_ref().filter(|_| self.recurrent) else { return (0, 0) };
+        let Some(books) = self.books.as_ref().filter(|_| self.recurrent) else {
+            return (0, before);
+        };
         let Some(drive) = books.drive_seconds().filter(|_| steps.a_row > 0.0) else {
-            return (0, 0);
+            return (0, before);
         };
         let texts = self.own_bytes(held, 0);
-        let (mut places, mut above) = (0, 0);
+        let (mut places, mut above) = (0, before);
         for running in &steps.running {
             let Some(rows) = self.prompt_rows(running.owner) else { continue };
             // No closer than checkpoints are taken; and no more than there are once it is read.
@@ -242,12 +250,13 @@ impl Cache {
                     spared: fewer * steps.a_row * PARTS_INSIDE,
                     away: running.away.max(1.0),
                 };
-                let before = books.experts_above(text.worth(self.bytes, read)).unwrap_or(0);
+                let before =
+                    books.experts_above(text.worth(self.bytes, read)).unwrap_or(0).max(above);
                 if self.own_bytes(held, places + 1) - texts + before > room {
                     break;
                 }
                 places += 1;
-                above = above.max(before);
+                above = before;
             }
         }
         (places, above)
