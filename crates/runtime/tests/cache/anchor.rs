@@ -225,6 +225,30 @@ fn a_prompt_that_shares_a_part_of_a_long_one_resumes_inside_it() {
     }
 }
 
+/// Where the room holds fewer checkpoints than a prompt passes, those inside it stay spread over
+/// it: a prompt that shares any part of it replays about the rows between two of them. Until #483
+/// the last ones stayed, and one that shared the first half replayed all of that half.
+#[test]
+fn the_few_places_inside_a_long_prompt_stay_spread_over_it() {
+    for inside in [true, false] {
+        for share in [700, 1000, 1500, 2000, 2600] {
+            // Experts worth more than any place want all but the room of eight.
+            let ram = PinnedRam::new(4 << 20);
+            ram.want_experts((4 << 20) - 8 * CHECKPOINT, 0);
+            let slots = [(1u64 << 40, 1.0)].into();
+            ram.set_experts_worth(Some(ExpertsWorth { slots, drive: 0.0 }));
+            let e = floor_with(inside, 1, ram, |host| host);
+            let text = text_of(36, 3000);
+            e.ask(&text, 10);
+            let got = e.ask(&format!("{}{}", &text[..share], text_of(37, 400)), 10).report;
+            let case = format!("inside {inside}, {share} shared: {got:?}");
+            assert!(got.cached_tokens + PAGE > share as u32, "{case}");
+            assert!(got.replayed_rows <= 600, "{case}");
+            e.consistent();
+        }
+    }
+}
+
 /// Two conversations that run side by side leave their two anchors in the
 /// floor's places, whichever ends last: either goes on from its own.
 #[test]
