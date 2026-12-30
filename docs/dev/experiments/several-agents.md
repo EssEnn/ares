@@ -363,7 +363,9 @@ English documents and Rust code. Builds in turn, nothing else running, load 2 to
   average 1 to 3 % behind at 100 000 tokens.
 - **What a conversation that stays costs the next prompt.** The table is of the first version of the
   branch. After the fixes of its review, `--ram 12G --context 131072`, load 2 to 3, A B A B on two sets of
-  texts, dev/0.2 against the branch. The unrelated prompt is 9 % slower on the second set on average, 11 % at worst:
+  texts, dev/0.2 against the branch. The unrelated prompt is 9 % slower on the second set on average, 11 % at worst. In two more pairs
+  on the second set, on the last code of the branch, it took 31.5 and 31.7 s against 30.1 and 30.3 s, 5 % longer
+  (cold 30.9, 30.4 against 30.6, 30.1 s; half of it cached 18.3, 18.4 against 33.0, 33.1 s):
 
   | Prompt | First set | | Second set | |
   | --- | ---: | ---: | ---: | ---: |
@@ -385,7 +387,7 @@ English documents and Rust code. Builds in turn, nothing else running, load 2 to
   exactly half may just miss it.
 
 Made-up histories by the test's prices, dev/0.2 against the branch. Agents of seeds 0..2000, seconds without a
-drive by their slots:
+drive by their slots, with four checkpoint places to a chunk of locked memory:
 
 | | dev/0.2 | Branch | |
 | --- | ---: | ---: | ---: |
@@ -398,7 +400,7 @@ drive by their slots:
 - **The first version of the branch** was 8 % slower in 4 slots and gained nothing over all. The weighing counted the
   checkpoints of kept conversations as if they lay side by side; they lay in more chunks of locked memory,
   and the trim, which gives chunks up whole, took the ends of some. A sum over slots of 60 seeds had hidden it.
-- That is where places share chunks, four to one. With places in chunks of their own, as on the 35B on one card, the branch
-  takes 21 to 22 % less (seeds 600..1000 and 5000..5800), and the first version was not slower in 4 slots.
+- With places in chunks of their own, as on the 35B on one card, the branch takes 21 to 22 % less (seeds
+  600..1000 and 5000..5800). With the old count it is not slower in 4 slots there either.
 - Other histories without a drive, seeds 3000..3400: 404 270 rows replayed on dev/0.2, 293 343 on the branch,
   with four places to a chunk; with one, 2 % fewer (seeds 5000..7000).
