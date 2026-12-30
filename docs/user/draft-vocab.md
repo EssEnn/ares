@@ -23,7 +23,7 @@ model verifies every draft. It changes the speed:
 | | When | Example |
 | --- | --- | --- |
 | **It pays** | the list holds what the model writes | the general list makes the 27B on two cards decode 6.5 % faster on English, code and shell than no list; an MTP link takes 1.4 ms instead of 2.3 |
-| **It costs** | the text has many tokens outside the list: a language or a kind of text the list was not made for; each such token breaks a chain of drafts | the ready lists are English and cover 0.70 to 0.82 of German text; the English list made German prose no faster than no list ([Adding a language](#adding-a-language)) |
+| **It costs** | the text has many tokens outside the list: a language or a kind of text the list was not made for; each such token breaks a chain of drafts | the ready lists are English and cover 0.70 to 0.82 of German text, Mistral 5 Nano's 0.65; the English list made German prose no faster than no list ([Adding a language](#adding-a-language)) |
 | **Smaller is not always better** | a shorter list loses more drafts than its cheaper links save | a general list at coverage 0.98 (40,851 tokens, made with German parts) has links 0.15 ms cheaper than at 0.995, and was 1 % slower on the 27B |
 
 ### What a list must be
@@ -40,7 +40,8 @@ A list is read at load:
 
 Qwen3.8 27B and Qwen3.8 Flash-Next share one tokenizer (`qwen35`, fingerprint `c2a79d23...`), so
 the `qwen35-*` lists serve them both. Muse Glimmer 1.5 30B has another (`inkling2`, fingerprint
-`e5181979...`), so its lists are `inkling2-*`. The two sets are made from the same English corpus, at
+`e5181979...`), so its lists are `inkling2-*`, and Mistral 5 Nano a third (`tekken-num3`, fingerprint
+`03ac0c7d...`), whose lists are `tekken-*`. The three sets are made from the same English corpus, at
 the same weights and coverage.
 
 The lists in [`draft-vocab/`](draft-vocab/) are English: English prose, code, and the text of
@@ -55,6 +56,9 @@ Its header names the corpus' parts, sizes, weights, licences and pinned sources.
 | [`inkling2-general.txt`](draft-vocab/inkling2-general.txt) | English prose, code and shell together (Muse Glimmer 1.5 30B) | 61,643 | English Wikipedia (0.3), English technical documents (0.2), Python, Rust, Go, TypeScript and C (0.3), command pages, compose and Kubernetes files, shell scripts and logs (0.2) |
 | [`inkling2-en.txt`](draft-vocab/inkling2-en.txt) | English prose (Muse Glimmer 1.5 30B) | 55,416 | English Wikipedia (0.6), English technical documents (0.4) |
 | [`inkling2-code.txt`](draft-vocab/inkling2-code.txt) | code (Muse Glimmer 1.5 30B) | 32,377 | the code above (0.75), English technical documents (0.25) |
+| [`tekken-general.txt`](draft-vocab/tekken-general.txt) | English prose, code and shell together (Mistral 5 Nano) | 52,164 | English Wikipedia (0.3), English technical documents (0.2), Python, Rust, Go, TypeScript and C (0.3), command pages, compose and Kubernetes files, shell scripts and logs (0.2) |
+| [`tekken-en.txt`](draft-vocab/tekken-en.txt) | English prose (Mistral 5 Nano) | 48,893 | English Wikipedia (0.6), English technical documents (0.4) |
+| [`tekken-code.txt`](draft-vocab/tekken-code.txt) | code (Mistral 5 Nano) | 27,422 | the code above (0.75), English technical documents (0.25) |
 
 Take the general list unless the server writes one kind of text only.
 
@@ -161,7 +165,7 @@ and tool-call tags. `draft_vocab info MODEL.gguf` prints them, with the tokenize
 
 ### Adding a language
 
-A model that writes another language needs a list that holds it: the ready lists cover only 0.70
+A model that writes another language needs a list that holds it: the ready lists cover only 0.65
 to 0.82 of German text. Make a list from the corpus of the ready lists and a part in your
 language, weighted by its share of what the model writes.
 

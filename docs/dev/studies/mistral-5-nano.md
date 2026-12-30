@@ -347,11 +347,10 @@ A loader must take both.
 
 On that machine one draft paid more than three.
 
-- **Ares today.** The MTP driver and a block whose experts lie in the tiers and are never waited for
-  (`crates/model/src/mixture/part/mtp.rs`). The block's input there is made per stream, and its residual has
-  Qwen4's streams.
-- **New.** The plain residual, one product over two joined inputs, the names in
-  `crates/model/src/drafters.rs:168-195`.
+- **Ares drafts with it since 2026-12-29**, from its own file or the model's, on the driver of the other
+  mixtures (`crates/model/src/mixture/part/mtp.rs`): its experts lie in the tiers and are never waited
+  for. Built and measured: [recurrent-kinds.md](../architecture/recurrent-kinds.md#the-draft-block) and
+  [the experiments](../experiments/mistral-5-nano.md#drafts).
 - **A DFlash2 drafter exists too**:
   [TensorFold/NemoChonk-Nano-95B-A7B-DFlash2](https://huggingface.co/TensorFold/NemoChonk-Nano-95B-A7B-DFlash2),
   1.84 GB, five layers, same licence. Its card gives 2.57 tokens a round over 18 prompts, and 2.42 when
@@ -600,7 +599,7 @@ the pipelines study, section 5.
 | 17 | The router is a softmax over all experts | `crates/cuda/kernels/expert_router.cuh:5-7`, `:157` | Score, bias and scale as arguments. The weight that is kept is the score without the bias |
 | 18 | Every layer has two mixers of the low-rank kind | `mixture/part.rs:3079` | `residual` is a kind. `Fixed` has its own small kernel |
 | 19 | The routers of the next two layers, applied to this layer's input, foretell their picks | `mixture/part/predict.rs:1-21` | The next blocks **with experts**, not the next layers, and their own read of the streams. Whether it foretells anything here is open |
-| 20 | A draft block has the model's streams | `mixture/part/mtp.rs:16-28`; `drafters.rs:181-195` | The block is described as a layer of its own with a plain residual |
+| 20 | A draft block has the model's streams (it need not since 2026-12-29: `BlockResidual`) | `mixture/part/mtp.rs:16-28`; `drafters.rs:181-195` | The block is described as a layer of its own with a plain residual |
 | 21 | The fingerprint of the cached state and of the usage profile begins with `qwen4exp` | `mixture/runtime.rs:909`; `mixture/usage.rs:396` | The file's architecture |
 | 22 | The unit of the indexer's picks is the unit of the copies of K and V that lie in RAM, four cells | `crates/runtime/src/worth.rs:391-408`; `crates/cuda/src/attention/far.rs:22`; `crates/server/src/load/qwen4exp.rs:1418-1424`, which would also price a copy at one cell and not at four | Two fields. With single picks 2048 cells can lie in 2048 blocks: a layer would keep 4096 copies, 68 MiB for the 8 blocks and one sequence, and bring up to four times the bytes it reads. Whether copies pay at all here, or cells are read in place, is a measurement |
 | 23 | The hidden values of a chunk of a pass are small, so a chunk is counted in rows | `mixture/part/pass.rs:46-57`, `:287-289` | A budget in bytes: a chunk has fewer rows where the experts are wide. At Flash-Next's 103 MiB that is 1280 rows here. A round then reads its experts' weights in VRAM more often, so the budget is a measurement |
