@@ -331,3 +331,45 @@ What was tried on the seeds 0 to 99 (sum of both ways, seconds, without a drive 
 So without a drive the number of places decides; with one the third is what counts (places cost next to
 nothing here). How likely the turn is and how long it is away move the sum by 2 % at most in these
 histories; both matter where a conversation does not come back.
+
+### Checkpoints inside a long prompt, 2026-12-30 (#483)
+
+Qwen4-35B-A3B UD-Q6_K_XL on an RTX 4080 (16 GB), i5-13500, 62 GB RAM, `--parallel 1 --kv q8 --drafters
+none`, no `--cache`; dev/0.2 at a7442fa2 against the branch. One server a run, three prompts in this order: a
+cold one, one that shares the first half of its characters, an unrelated cold one with `cache_prompt: false`.
+English documents and Rust code. Builds in turn, nothing else running, load 2 to 5. Time to the first token:
+
+| Prompt | dev/0.2 | Branch | Rows replayed: dev/0.2 | Branch |
+| --- | ---: | ---: | ---: | ---: |
+| **`--ram 12G --context 131072`** (B A B A) | | | | |
+| 100 708 tokens, cold | 24.1, 24.1 s | 24.2, 25.6 s | 0 | 0 |
+| 98 886, 50 048 of them cached | 25.6, 25.7 s | 18.7, 18.8 s | 50 048 | 17 280 |
+| 100 288, unrelated | 26.3, 26.3 s | 26.0, 27.1 s | 0 | 0 |
+| **`--ram 12G --context 400000`** (B A B) | | | | |
+| 283 878 tokens, cold | 75.4 s | 76.2, 75.8 s | 0 | 0 |
+| 278 499, 141 568 cached | 86.2 s | 54.6, 53.0 s | 141 568 | 10 496 |
+| 281 426, unrelated | 97.1 s | 93.9, 93.4 s | 0 | 0 |
+| **`--ram 19G --context 1048576`** (B A) | | | | |
+| 283 878 tokens, cold | 67.5 s | 67.5 s | 0 | 0 |
+| 278 499, 141 568 cached | 67.8 s | 41.1 s | 141 568 | 15 360 |
+| 281 426, unrelated | 75.7 s | 76.9 s | 0 | 0 |
+
+- **Why the resumed prompt was slower than a cold one,** not only as slow: it replays all it found, beside
+  the kept conversation, which leaves the experts less RAM. At `--ram 12G` it read 94.5 GB of experts from
+  the drive where the cold one read 68.6 GB, and waited 34.5 s for experts and not 25.3 s.
+- **With RAM to spare it never showed:** at `--ram 19G` a prompt of 100 000 tokens kept 14 checkpoints on
+  dev/0.2 and the next one replayed 896 rows. The K and V of a longer prompt take that room.
+- **What the places cost:** about three of 63 MiB. The cold prompts are within the spread of the runs, on
+  average 1 to 3 % behind at 100 000 tokens.
+- **What was tried.** Weighed only for the steps a prompt still takes, 26 places (1.7 GB) stayed and the
+  unrelated prompt took 80.8 s against 75.6 s. At odds of 1/16 for a turn that parts inside a prompt one or
+  two places stayed by the drive's last reads; one lies near the middle, and a prompt that shares
+  exactly half may just miss it.
+
+Made-up histories, rows replayed and seconds by the test's prices, dev/0.2 against the branch:
+
+| | dev/0.2 | Branch |
+| --- | ---: | ---: |
+| Agents, seeds 0..60: seconds without a drive | 794.5 | 761.6 |
+| Agents, rows replayed | 72 282 | 57 810 |
+| Others, seeds 0..200, rows replayed | 233 844 | 183 809 |
