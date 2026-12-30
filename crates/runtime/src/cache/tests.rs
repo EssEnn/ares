@@ -1744,7 +1744,7 @@ fn places_inside_a_prompt_leave_the_room_of_the_slots_a_kept_conversation_ranks_
     let running = vec![Running { owner: Owner(9), reads: true, away: 1.0, step_rows: 1e6 }];
     f.cache.weigh(&f.pool, &Steps { ran: f.steps, prompts: 0.0, a_row: 1e-3, running });
     assert_eq!((f.ram.kept().conversations, f.ram.kept().before), (1, above));
-    assert!(f.cache.weighed.inside > 3, "{} places", f.cache.weighed.inside);
+    assert_eq!(f.cache.weighed.inside, 10);
     assert!(!f.cache.weighing_is_due(f.steps));
 }
 
