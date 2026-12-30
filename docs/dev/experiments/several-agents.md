@@ -371,6 +371,9 @@ English documents and Rust code. Builds in turn, nothing else running, load 2 to
   | half of it cached, 115 724 and 127 426 | 29.7, 29.6 s | 22.5, 22.2 s | 33.5, 32.9 s | 18.2, 19.1 s |
   | unrelated, 116 093 and 115 836 | 32.1, 30.9 s | 31.5, 32.5 s | 30.2, 30.2 s | 32.1, 33.6 s |
 
+  At 280 000 tokens (`--context 400000`, one run each) the three took 79.5, 88.2 and 98.7 s on dev/0.2 and
+  82.1, 56.4 and 99.1 s on the branch.
+
   In a trace of the second set, the prompt takes the last pages of the text before it from a pool of
   131 072 cells, and with them the one checkpoint dev/0.2 had: nothing is left to resume, and all goes to
   the experts. On the branch checkpoints inside the two earlier texts are left, and with them 0.93 GiB
