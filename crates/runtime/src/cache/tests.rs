@@ -1665,6 +1665,31 @@ fn a_long_prompt_gets_places_inside_it_that_spare_more_than_the_experts() {
 }
 
 #[test]
+fn places_inside_a_prompt_that_fitted_beside_the_experts_go_when_the_prompt_takes_the_room() {
+    // Experts worth more than any place want all but the room of ten: eight places beyond the
+    // floor's two fit beside them. Then the K and V of the prompt take the room of six.
+    let mut f = Following::with("inside-room", false, 32 * STATE);
+    f.cache.policy.prompt_interval = 8;
+    f.ram.want_experts(f.ram.limit() - 10 * STATE, 0);
+    f.ram.set_experts_worth(Some(crate::ExpertsWorth {
+        slots: [(1 << 30, 1.0)].into(),
+        drive: 1.0,
+    }));
+    f.cache.turn_starts(Owner(1), 1_000, &[]);
+    let weigh = |f: &mut Following| {
+        let running = vec![Running { owner: Owner(1), reads: true, away: 1.0, step_rows: 100.0 }];
+        f.cache.weigh(&f.pool, &Steps { ran: f.steps, prompts: 1.0, a_row: 1e-3, running });
+        f.ram.kept().own / STATE
+    };
+    assert_eq!(weigh(&mut f), 8);
+    assert!(!f.cache.weighing_is_due(f.steps));
+    f.ram.book_context(6 * STATE).unwrap();
+    assert!(f.cache.weighing_is_due(f.steps));
+    assert_eq!(weigh(&mut f), 2);
+    assert!(!f.cache.weighing_is_due(f.steps));
+}
+
+#[test]
 fn a_conversation_pays_for_its_checkpoint_too() {
     // Six short texts beyond a floor of two places: a page of four rows and a checkpoint of four
     // pages each. The bytes of the pages alone made each of them look five times its worth.

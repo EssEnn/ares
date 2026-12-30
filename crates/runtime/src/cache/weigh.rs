@@ -190,7 +190,13 @@ impl Cache {
         now.kept.conversations = now.count;
         // The texts that ended come first: what they hold beyond the floor is taken.
         held.places = held.places.max(self.floor_places().into());
-        now.inside = self.places_inside(steps, room.saturating_sub(bytes), read, &books);
+        // The slots that spare more than they do come first too: places that fitted beside all of
+        // the tier are weighed again when the K and V of the prompt take that room
+        // ([`PinnedRam::kept_is_short`]). On the 35B 26 of them stayed, 1.7 GB, and the next prompt
+        // of 281 426 tokens took 7 % longer.
+        let before;
+        (now.inside, before) = self.places_inside(steps, room.saturating_sub(bytes), read, &books);
+        now.kept.before = now.kept.before.max(before);
         held.places += u64::from(now.inside);
         now.kept.own = self.own_bytes(&held);
         now.unpriced = steps.a_row == 0.0 || books.drive_seconds().is_none();
@@ -203,13 +209,14 @@ impl Cache {
     }
 
     /// The places beyond the floor's for checkpoints inside the prompts of the requests that run,
-    /// in `room` bytes: as many as each spare more than the experts they displace.
-    fn places_inside(&self, steps: &Steps, room: u64, read: f64, books: &PinnedRam) -> u32 {
+    /// in `room` bytes: as many as each spare more than the experts they displace. And the bytes of
+    /// the tier whose slots spare more than the last of them.
+    fn places_inside(&self, steps: &Steps, room: u64, read: f64, books: &PinnedRam) -> (u32, u64) {
         // Before the tier has measured what its slots spare there is nothing to weigh against.
         if !self.recurrent || steps.a_row == 0.0 || books.drive_seconds().is_none() {
-            return 0;
+            return (0, 0);
         }
-        let mut places = 0;
+        let (mut places, mut above) = (0, 0);
         for running in &steps.running {
             let Some(rows) = self.prompt_rows(running.owner) else { continue };
             // No closer than checkpoints are taken; and no more than there are once it is read.
@@ -218,8 +225,7 @@ impl Cache {
                 most = most.min(self.held_inside(running.owner));
             }
             // A place outlasts the prompt, and the next one is read beside it: it pays for a whole
-            // prompt of this length, however little of this one is left. By what was left, a prompt of
-            // 283 878 tokens on the 35B took 26 places near its end, 1.7 GB, and the next one 7 % longer.
+            // prompt of this length, however little of this one is left.
             let drive = books.drive_seconds().unwrap_or(0.0);
             let read = read.max(rows as f64 / running.step_rows.max(1.0) * drive);
             for n in 1..=most {
@@ -235,9 +241,10 @@ impl Cache {
                     break;
                 }
                 places += 1;
+                above = above.max(before);
             }
         }
-        places
+        (places, above)
     }
 
     /// Whether the last weighing did not know what a row or an expert costs, and `a_row` is known
