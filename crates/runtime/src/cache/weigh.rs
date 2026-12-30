@@ -20,6 +20,13 @@
 //! So a slot stays the tier's where it is worth more a step than
 //! `(spared x likely / bytes - steps of prompts x read) / steps away`, and a conversation is kept
 //! where what it adds to those kept before it fits beside those slots, the ones worth most first.
+//! A prompt that is read gets places the same way for checkpoints inside it, beyond the floor's
+//! (#483): with `n` of them spread over its rows, a later prompt that parts from it anywhere
+//! replays `rows / (2 (n + 1))` of them on average. Each is weighed for what it takes off that,
+//! times how likely a prompt parts there ([`PARTS_INSIDE`]), against the experts in its bytes. The
+//! floor's places alone go to the prompt's end, the reply's and the last message's start, and a
+//! prompt that shared half of a long one replayed all of that half.
+//!
 //! All else of the prompt cache ranks below the tier. Steps are the clock: while nothing runs,
 //! nothing is missed. But when the machine or the running sequences leave less room than the
 //! conversations hold ([`PinnedRam::kept_is_short`]), they are weighed again at once.
@@ -58,7 +65,25 @@ pub(crate) struct Steps {
     pub prompts: f64,
     /// Seconds a row of a prompt takes to read.
     pub a_row: f64,
+    /// The requests that run and take part in the cache.
+    pub running: Vec<Running>,
 }
+
+/// A request that runs, for a weighing.
+pub(crate) struct Running {
+    pub owner: Owner,
+    /// Its prompt is still read, so that it can take more checkpoints inside it.
+    pub reads: bool,
+    /// The steps the next turn of its text is away at least: those its prompt still takes, and as
+    /// many as it has taken for its reply.
+    pub away: f64,
+    /// The rows a step of a prompt takes at most.
+    pub step_rows: f64,
+}
+
+/// How likely the next turn parts inside a prompt and not after it: the share of a plain
+/// checkpoint beside the others ([`super::anchors`]).
+const PARTS_INSIDE: f64 = 1.0 / 16.0;
 
 /// The conversations kept above the tier, as they were weighed last.
 #[derive(Debug, Default)]
@@ -71,6 +96,10 @@ pub(super) struct Weighed {
     kept: crate::ram::Kept,
     /// A request started or ended, or the steps since the last weighing are many.
     due: bool,
+    /// The places granted for checkpoints inside the prompts that run.
+    pub inside: u32,
+    /// Neither the pace of prompts nor the drive's was known.
+    unpriced: bool,
     at: u64,
 }
 
@@ -159,13 +188,64 @@ impl Cache {
             now.kept.cells += text.cells;
         }
         now.kept.conversations = now.count;
+        // The texts that ended come first: what they hold beyond the floor is taken.
+        held.places = held.places.max(self.floor_places().into());
+        now.inside = self.places_inside(steps, room.saturating_sub(bytes), read, &books);
+        held.places += u64::from(now.inside);
         now.kept.own = self.own_bytes(&held);
+        now.unpriced = steps.a_row == 0.0 || books.drive_seconds().is_none();
         self.weighed = now;
         if let Some(ram) = &mut self.in_ram {
             ram.used_last(&taken);
         }
         self.count_far(pool);
         books.set_kept(crate::ram::Kept { far: self.far_kept, ..self.weighed.kept });
+    }
+
+    /// The places beyond the floor's for checkpoints inside the prompts of the requests that run,
+    /// in `room` bytes: as many as each spare more than the experts they displace.
+    fn places_inside(&self, steps: &Steps, room: u64, read: f64, books: &PinnedRam) -> u32 {
+        // Before the tier has measured what its slots spare there is nothing to weigh against.
+        if !self.recurrent || steps.a_row == 0.0 || books.drive_seconds().is_none() {
+            return 0;
+        }
+        let mut places = 0;
+        for running in &steps.running {
+            let Some(rows) = self.prompt_rows(running.owner) else { continue };
+            // No closer than checkpoints are taken; and no more than there are once it is read.
+            let mut most = (rows / u64::from(self.policy.prompt_interval.max(1))).saturating_sub(1);
+            if !running.reads {
+                most = most.min(self.held_inside(running.owner));
+            }
+            // A place outlasts the prompt, and the next one is read beside it: it pays for a whole
+            // prompt of this length, however little of this one is left. By what was left, a prompt of
+            // 283 878 tokens on the 35B took 26 places near its end, 1.7 GB, and the next one 7 % longer.
+            let drive = books.drive_seconds().unwrap_or(0.0);
+            let read = read.max(rows as f64 / running.step_rows.max(1.0) * drive);
+            for n in 1..=most {
+                let fewer = rows as f64 / (2 * n * (n + 1)) as f64;
+                let text = Text {
+                    end: self.root,
+                    cells: rows,
+                    spared: fewer * steps.a_row * PARTS_INSIDE,
+                    away: running.away.max(1.0),
+                };
+                let before = books.experts_above(text.worth(self.bytes, read)).unwrap_or(0);
+                if u64::from(places + 1) * self.bytes + before > room {
+                    break;
+                }
+                places += 1;
+            }
+        }
+        places
+    }
+
+    /// Whether the last weighing did not know what a row or an expert costs, and `a_row` is known
+    /// now: a long prompt takes few steps, and its first one measures both.
+    pub(crate) fn unpriced(&self, a_row: f64) -> bool {
+        self.weighed.unpriced
+            && a_row > 0.0
+            && self.books.as_ref().is_some_and(|books| books.drive_seconds().is_some())
     }
 
     /// Where the requests that wait and those that ended last go on from, and what each is worth.

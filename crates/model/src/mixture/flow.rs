@@ -24,7 +24,9 @@ use ares_core::units::Bytes;
 use ares_gpu::{DevicePtr, MAX_BATCH};
 use ares_runtime::expert_store::PoolSeat;
 use ares_runtime::vram::{VramHeld, VramUser};
-use ares_runtime::{DropLatch, Kept, ModelError, PinnedRam, RecordView, SequenceFault};
+use ares_runtime::{
+    DropLatch, ExpertsWorth, Kept, ModelError, PinnedRam, RecordView, SequenceFault,
+};
 
 use super::feed::Feed;
 use super::invalid;
@@ -410,7 +412,7 @@ impl<B: MixtureGpu> Flow<B> {
             followed: (0..parts).map(|_| AtomicUsize::new(0)).collect(),
             begun: AtomicU64::new(0),
             finished: AtomicUsize::new(0),
-            // The first step tells it, too.
+            // The first step that knows something tells it, too.
             worth_steps: AtomicUsize::new(TELL_WORTH_EVERY - 1),
             failed: AtomicBool::new(false),
             uploads_seen: AtomicU64::new(0),
@@ -1086,13 +1088,18 @@ impl<B: MixtureGpu> Flow<B> {
         }
     }
 
-    /// Whether the tier of experts says at this step what its slots in RAM spare: every [`TELL_WORTH_EVERY`] steps.
-    fn worth_due(&self) -> bool {
+    /// The tier of experts says what its slots in RAM spare: every [`TELL_WORTH_EVERY`] steps, and
+    /// until it has something to say at each. The first step of a load knows nothing of the experts
+    /// yet, and with the next look 64 steps later the first prompts, of a few wide steps each, were
+    /// read before anything could be weighed (#483).
+    fn tell_worth(&self, worth: impl FnOnce() -> Option<ExpertsWorth>) {
         if self.worth_steps.fetch_add(1, Ordering::AcqRel) + 1 < TELL_WORTH_EVERY {
-            return false;
+            return;
         }
-        self.worth_steps.store(0, Ordering::Release);
-        true
+        if let Some(worth) = worth() {
+            self.worth_steps.store(0, Ordering::Release);
+            self.ram.set_experts_worth(Some(worth));
+        }
     }
 
     /// A part has ended its step on the device: the last of them ends it for
@@ -1114,11 +1121,8 @@ impl<B: MixtureGpu> Flow<B> {
                     feed.store.set_vram_target(d, allowed.load(Ordering::Acquire));
                 }
                 feed.end_step()?;
-                // Every [`TELL_WORTH_EVERY`] steps the tier of experts says what its RAM slots spare: the
-                // prompt cache weighs its conversations against them (`cache/weigh.rs`).
-                if self.worth_due() {
-                    self.ram.set_experts_worth(feed.store.ram_worth());
-                }
+                // The prompt cache weighs its conversations against it (`cache/weigh.rs`).
+                self.tell_worth(|| feed.store.ram_worth());
                 // What the tier gave up at the end of this step is unlocked
                 // here, where every device has ended the step and none has
                 // begun the next.

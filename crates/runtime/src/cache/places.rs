@@ -256,13 +256,15 @@ impl Cache {
     }
 
     /// What the limit lacks of room for the places of the floor that hold nothing now, the first
-    /// ones: none of them is taken without it ([`Cache::free_place`]). The tier of experts gives
+    /// ones, and for those granted for checkpoints inside a prompt ([`Cache::weigh`]): none of them is taken without it ([`Cache::free_place`]). The tier of experts gives
     /// it ([`Model::make_room_for_places`]).
     ///
     /// [`Model::make_room_for_places`]: crate::Model::make_room_for_places
     pub(crate) fn floor_lacks(&self) -> u64 {
         let Some(books) = self.books.as_ref().filter(|_| self.recurrent) else { return 0 };
-        let floor = self.floor_places();
+        // The tier would give the granted ones at the end of its next step, and a prompt is read in
+        // few: the 35B took 100 000 tokens in four, and the last found the first place (#483).
+        let floor = (self.floor_places() + self.weighed.inside).min(self.capacity);
         let used: Vec<u32> = self.places_in_use().collect();
         let free = (0..floor).filter(|place| !used.contains(place));
         let free: Vec<u32> = free.take((floor as usize).saturating_sub(used.len())).collect();
@@ -635,6 +637,11 @@ impl Cache {
         self.settling.push(place);
     }
 
+    /// The places for the saves inside the next step are about to be taken ([`Cache::reserve`]).
+    pub(crate) fn plan_saves(&mut self) {
+        self.due.clear();
+    }
+
     /// A place for a checkpoint that a step saves inside its rows
     /// ([`crate::InnerSave`]), before the step: what it holds is named at the
     /// commit ([`Cache::attach`]), or the place goes back ([`Cache::unreserve`]).
@@ -674,6 +681,7 @@ impl Cache {
             }
         }
         self.reserved.extend(place);
+        self.due.extend(place.map(|_| new));
         (place, dropped)
     }
 

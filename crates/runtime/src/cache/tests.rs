@@ -608,7 +608,8 @@ impl Following {
     /// The cache weighs its conversations: a row takes a millisecond to read, and the prompts
     /// that are read now still take `prompts` steps.
     fn weigh(&mut self, prompts: f64) -> crate::ram::Kept {
-        self.cache.weigh(&self.pool, &Steps { ran: self.steps, prompts, a_row: 1e-3 });
+        self.cache
+            .weigh(&self.pool, &Steps { ran: self.steps, prompts, a_row: 1e-3, running: vec![] });
         self.ram.kept()
     }
 
@@ -1611,7 +1612,7 @@ fn the_conversation_of_483_gives_way_to_a_cold_prompt_on_a_slow_drive_alone() {
         f.cache.request_started();
         let a_row = 908_544.0 / 1_872.0 / f64::from(60 * PER_PAGE);
         let prompts = 1_046_603.0 / 32_768.0;
-        f.cache.weigh(&f.pool, &Steps { ran: f.steps, prompts, a_row });
+        f.cache.weigh(&f.pool, &Steps { ran: f.steps, prompts, a_row, running: vec![] });
         assert_eq!(f.ram.kept().conversations, stays, "{gigabytes_a_second} GB/s");
     }
 }
@@ -1634,6 +1635,33 @@ fn a_trim_gives_up_whole_chunks_and_no_checkpoint_in_vain() {
         .count();
     assert_eq!(left, 6);
     assert_eq!(f.cache.places_held(), 6 * STATE);
+}
+
+#[test]
+fn a_long_prompt_gets_places_inside_it_that_spare_more_than_the_experts() {
+    // A prompt read at 2 700 tokens a second in steps of 32 768, with checkpoints of 120 MB: how
+    // many beyond the floor's by its length and the drive. Bytes are scaled to the test's.
+    let places = |rows: u32, gigabytes_a_second: f64| {
+        let mut f = Following::with("inside", false, 32 * STATE);
+        let drive = 120e6 / STATE as f64 / (gigabytes_a_second * 1e9);
+        f.tier(&[(1 << 29, 0.3 * drive), (1 << 29, 0.03 * drive)], drive);
+        let running = |f: &mut Following, cells: u32| {
+            f.cache.turn_starts(Owner(1), cells, &[]);
+            let prompts = f64::from(cells) / 32_768.0;
+            let running =
+                vec![Running { owner: Owner(1), reads: true, away: prompts, step_rows: 32_768.0 }];
+            Steps { ran: f.steps, prompts, a_row: 1.0 / 2_700.0, running }
+        };
+        f.cache.policy.prompt_interval = 8_192;
+        let steps = running(&mut f, rows);
+        f.cache.weigh(&f.pool, &steps);
+        f.ram.kept().own / STATE
+    };
+    assert_eq!(places(12_000, 3.0), 0, "closer than checkpoints are taken");
+    assert_eq!(places(100_000, 3.0), 2);
+    assert_eq!(places(1_046_603, 3.0), 2);
+    assert_eq!(places(1_046_603, 7.0), 4, "a fast drive");
+    assert_eq!(places(1_046_603, 0.1), 0, "a slow drive");
 }
 
 #[test]
