@@ -74,14 +74,20 @@ for that as far as the turn it is kept for is spared more.
 **Checkpoints inside a prompt** (`Cache::places_inside`, #483). The floor's places go to the prompt's
 end, the reply's end and the start of the last message. A later prompt that shares the first half of a
 long one then finds K and V of that half and no checkpoint in it, and replays all of it, which takes as
-long as reading it. So a prompt that runs gets places beyond the floor's, by the same price as a
-conversation: `n` of them spread over `rows` rows leave `rows / (2 (n + 1))` to replay on average
-for a prompt that parts anywhere, so the n-th spares `rows / (2 n (n + 1))`, times the pace of
-prompts, times 1/8 for how likely a turn parts inside a prompt and not after it (chosen by hand). It is there where that is more than the experts in
-its bytes spare, a whole prompt of this length read beside it included, since it outlasts this one. None is closer to the next than `checkpoint_prompt_interval`. The first weighing with a
-price is after the first wide step after a load, which measures the pace and the tier. The tier
-gives the room at once (`Conductor::keep_the_floor`), not at the end of its next step, as a prompt has few. Once the request
-has ended the checkpoints are part of its conversation and stay or go with it.
+long as reading it. So a prompt that runs gets places beyond the floor's, weighed against the experts:
+
+- *What one spares.* `n` of them spread over `rows` rows leave `rows / (2 (n + 1))` to replay on
+  average for a prompt that parts anywhere. So the n-th spares `rows / (2 n (n + 1))`, times the pace of
+  prompts, times 1/8 for how likely a turn parts inside a prompt and not after it (chosen by hand).
+- *What it costs.* What the experts in its bytes spare, a whole prompt of this length read beside it
+  included, since it outlasts this one.
+- None is closer to the next than `checkpoint_prompt_interval`.
+- With `--cache` the price is the same, though a checkpoint that went may come back from the drive: one
+  that finds no place is not taken and never gets there.
+- The first weighing with a price is after the first wide step after a load, which measures the pace
+  and the tier. The tier gives the room at once (`Conductor::keep_the_floor`), not at the end of its
+  next step, as a prompt has few.
+- Once the request has ended the checkpoints are part of its conversation and stay or go with it.
 
 Until 2026-12-24 there were two rules. The far K and V of one conversation, the one that held most for
 its age, ranked above the tier at any price (#246, #332): one of 908 544 tokens stood beside a prompt
@@ -100,8 +106,8 @@ last 64 steps had spared (#211), which counted neither far pages nor checkpoints
   without `--cache` it goes at once.
 - Where places are small, several lie in one chunk of locked memory (`PlaceChunks`), which goes back
   only when none of them is in use. So a trim takes the chunk whose best checkpoint is worth least, and
-  all of that one, and a conversation's places count as whole chunks (`Cache::places_bytes`). Taken by
-  their own worth they lay in many chunks, and most of them went before any memory came back.
+  all of that one. The places of the conversations kept above the tier count with the chunks they lie
+  in (`Cache::own_bytes`). Counted as if they lay side by side, the trim took the ends of some of them.
 - It stops at its floor. The floor keeps no far pages (#200): a conversation whose far pages
   went reads its history again, or from the drive with `--cache`. What that costs is in
   [`qwen4-35b.md`](../experiments/qwen4-35b.md).
