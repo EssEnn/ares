@@ -169,6 +169,9 @@ RTX 4080, dev/0.2 at 4b36eb2e, driver 620.85.02. Today's path is f16 tiles with 
 them: NVFP4 has no int8 kernel. **FP8 is a quarter faster and several hundred times farther from the
 exact products. It is not taken.**
 
+That was judged by the quality of f16. The bar is now about 0.007 of KL, for prompts only (#444), which both
+pass; the experts of Mistral 5 Nano are in the next section.
+
 What was compared:
 
 - **FP8:** a weight is the E4M3 number nearest to level times scale, since NVFP4's scale changes every
@@ -207,5 +210,55 @@ median stands there. The two terms of FP4 on class 12.0 are at 1.7e-4 (above, ot
 about five times that.
 
 The kernels do what they should: each FP8 product is within 0.04 % of the product of its rounded
-operands, computed on the CPU. Not run: other models, an RTX 4070, class 12.0, MXFP4 (whose scale for
-32 values would fit the instruction, so that only the activations' error is left).
+operands, computed on the CPU. Not run: other dense models, an RTX 4070, class 12.0.
+
+## FP8 and int8 products for MXFP4 experts: Mistral 5 Nano (2026-12-31)
+
+The same question for a mixture: the many-row expert kernels of MXFP4 (`expertrows_*`, f16 with f32
+sums) against a prototype with products of bytes (`kernels/expertrows_b.cu`), chosen with
+`ARES_FP8=int8` or `ARES_FP8=1`; without the variable nothing changes. NemoChonk-Nano-95B-A7B-Preview,
+UD-Q4_K_XL (49.7 GiB), RTX 4080 16 GB, 62 GiB of RAM, `--ram 44G`, branch at 9f1c1b1b on dev/0.2 at
+4b36eb2e. **int8 reads a long prompt 8 % faster, FP8 9 %. FP8 has twice int8's KL. Both pass the bar.**
+
+MXFP4 has a power of two for every 32 values. The instruction wants one scale for more of them, so the
+blocks of 128 values (64 of the down matrix) take the largest scale and the codes of the others are
+shifted down. That is exact down to 3 powers of two below the largest for int8 and 6 for FP8. In six
+tensors sampled (the first 2048 rows of each) next to no block lies lower, so what is left is the
+rounding of the activations and the hidden values.
+
+**Speed, the server.** Prompts of 110 097 tokens of prose, code and tool output, read alone in lent steps
+of up to 8192 rows, `--drafters none`, `--context 131072`, no prompt cache hit. The server starts anew
+for each run, reads another prompt of 57 335 tokens first, then two of 110 097; f16, int8, FP8 in turn,
+three rounds, load average 1.6 to 2.7 before each. Tokens/s:
+
+| | Round 1 | Round 2 | Round 3 | Mean |
+| --- | --- | --- | --- | --- |
+| f16 (today) | 2448, 2426 | 2303, 2308 | 2405, 2350 | 2373 |
+| int8 | 2547, 2523 | 2515, 2494 | 2663, 2638 | 2563 (+8.0 %) |
+| FP8 | 2560, 2537 | 2535, 2510 | 2689, 2665 | 2583 (+8.8 %) |
+
+Every int8 and FP8 run was faster than every f16 run. FP8 was ahead of int8 in each round, by 0.5 to 1 %.
+
+**Speed, steps of 512** (`qwen4exp_run --prefill 16384 --rows 512 --repeat 3`, as a piece of a prompt runs
+beside other requests), three rounds, the second and third pass: f16 605 to 645 tokens/s, int8 600 to
+650, FP8 597 to 648. **No difference**: of about 330 experts picked per layer 230 have no slot in VRAM, and
+the layer waits 22 ms for them to arrive. The load average rose from 8 to 18 over these runs.
+
+**Quality**, against today's f16 kernels: each text read in steps of 9 rows (the many-row kernels), every
+missed expert uploaded (`--serve stream`), the logits of each step's last row
+(`--last-logits 9`). Two f16 runs gave the same bits.
+
+| | Rows | KL mean, int8 | KL mean, FP8 | Same first token, int8 | FP8 |
+| --- | --- | --- | --- | --- | --- |
+| Code | 215 | 2.3e-3 | 4.2e-3 | 97.21 % | 96.74 % |
+| English prose | 282 | 2.8e-3 | 5.5e-3 | 97.87 % | 98.23 % |
+| Tool output | 280 | 5.5e-4 | 1.6e-3 | 99.29 % | 98.93 % |
+| All | 777 | 1.9e-3 | 3.7e-3 | 98.20 % | 98.07 % |
+
+The largest KL of a row is 0.043 for int8 and 0.21 for FP8. The output of an expert is 2.3 to 2.7 % (int8) and 2.9 to
+3.8 % (FP8) rms from the reference on generated blocks (`expert_rows`,
+`experts_of_mistrals_widths_with_products_of_bytes`).
+
+The prototype costs 8 MiB of VRAM, for the rows as bytes, and makes them anew for every round of a
+layer. The int8 kernels are also built for class 8.6. Not run: other cards, texts longer than 2600 tokens
+for the quality, decode (its kernels are untouched).
