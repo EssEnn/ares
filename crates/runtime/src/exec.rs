@@ -288,6 +288,12 @@ pub trait Executor: Send {
         0
     }
 
+    /// The bytes each device's part reserved in its ledger of VRAM when it was opened, by the
+    /// device's ordinal. The default is an executor that keeps no such books.
+    fn vram_booked(&self) -> Vec<(u32, u64)> {
+        Vec::new()
+    }
+
     /// Carries out `batch` on every device, in order, and returns when the
     /// bytes are where they go. Called between steps: after
     /// [`Executor::collect`] and before the next [`Executor::dispatch`]. A

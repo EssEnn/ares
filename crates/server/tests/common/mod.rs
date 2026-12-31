@@ -158,6 +158,8 @@ struct Book {
     sends: Vec<bool>,
     /// What `stats` answers; `None` for an engine that keeps none.
     stats: Option<EngineStats>,
+    /// What `vram_held` answers.
+    vram: Vec<(u32, u64)>,
     /// What the chat template of `mock` declares.
     format: Option<ChatFormat>,
     /// Whether the engine counts the tokens of a prompt.
@@ -316,6 +318,10 @@ impl MockEngine {
     }
 
     /// Makes the engine one that keeps statistics, and sets what they say.
+    pub fn set_vram(&self, held: &[(u32, u64)]) {
+        self.shared.book.lock().unwrap().vram = held.to_vec();
+    }
+
     pub fn set_stats(&self, stats: EngineStats) {
         self.shared.book.lock().unwrap().stats = Some(stats);
     }
@@ -483,6 +489,10 @@ impl Engine for MockEngine {
 
     fn stats(&self) -> Option<EngineStats> {
         self.shared.book.lock().unwrap().stats
+    }
+
+    fn vram_held(&self) -> Vec<(u32, u64)> {
+        self.shared.book.lock().unwrap().vram.clone()
     }
 
     fn lora_adapters(&self) -> Vec<LoraAdapter> {
