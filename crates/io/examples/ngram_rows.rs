@@ -6,7 +6,8 @@
 //!
 //! `RUN.jsonl` is a recorded run: a line for each request, in the order they were sent, with
 //! `sequence` (the conversation it belongs to), `prompt` (the text the request adds to that
-//! conversation, with the marks of the chat template) and `reply` (what the model wrote).
+//! conversation, with the marks of the chat template), `reply` (what the model wrote) and, if the
+//! prompt cache held the start of the request, `cached` (that text: its rows are not asked for).
 //! The example turns the texts into tokens with the model's own tokenizer, hashes them to rows as
 //! `Lookup::rows_of` does, and plays the rows against [`RowCache`] and [`RowTable::plan`], the
 //! engine's own cache and plan of reads:
@@ -120,8 +121,9 @@ fn read_run(path: &Path, tokenizer: &Tokenizer, hash: &Hash) -> Result<Vec<Reque
         let line: serde_json::Value = serde_json::from_str(line)?;
         let part = |key: &str| line[key].as_str().ok_or(format!("a line has no text `{key}`"));
         let before = sequences.entry(line["sequence"].to_string()).or_default();
+        let options = EncodeOptions { add_special: false, parse_special: true };
+        before.extend(tokenizer.encode(line["cached"].as_str().unwrap_or_default(), options));
         let mut rows = |text: &str| {
-            let options = EncodeOptions { add_special: false, parse_special: true };
             let mut rows = Vec::new();
             for token in tokenizer.encode(text, options) {
                 hash.rows_of(token, before, &mut rows);

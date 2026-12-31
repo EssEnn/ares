@@ -3077,3 +3077,66 @@ for tests that no server option reaches (weight products in f16, sums in f32).
   llama.cpp's CPU path at 13. So few places are no ranking.
 - llama.cpp ran on its CPU path in chunks of 64 tokens. On one text, chunks of 512 (its default)
   changed 9 of 158 first choices; the KL of that shape and of its CUDA path was not measured.
+
+## What a larger cache of n-gram rows would save (2026-12-31, #541)
+
+The table's rows are kept in a cache of 16 MiB. The question was what 64 MiB to 8 GiB would find
+on agent runs. Two runs of `tools/agent-load.py` were recorded on an RTX 4080 (16 GB), i5-13500 and
+Samsung 980, with UD-Q4_K_XL, no drafter and replies of 256 tokens. Their texts were then played
+against the engine's own `RowCache` and `RowTable::plan`, without a device
+(`cargo run --release -p ares-io --example ngram_rows`):
+
+- short: 4 agents, 12 turns each, 118 359 tokens to compute, `--ram 24G`;
+- long: 6 agents, 30 turns each, 441 103 tokens, `--ram 32G`.
+
+"Rows" is today's cache, larger. "Blocks" keeps the whole 4 KiB blocks that were read. "Heat" holds
+the rows that 69 million tokens of other source code (the crates of a Cargo registry) ask for most,
+beside 64 MiB of rows read last. All start empty but heat. The long run:
+
+| Memory | Kept | Prompt rows found | Reads a prompt token | Reply rows found | Reads a reply token | Reply tokens without a read |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 16 MiB | rows (today) | 39.2 % | 6.77 | 43.9 % | 8.98 | 33.0 % |
+| 64 MiB | rows | 58.3 % | 5.26 | 55.1 % | 7.18 | 43.1 % |
+| 128 MiB | rows | 64.0 % | 4.64 | 58.1 % | 6.70 | 45.8 % |
+| 256 MiB to 8 GiB | rows | 64.7 % | 4.54 | 58.9 % | 6.57 | 46.5 % |
+| 256 MiB | blocks | 21.0 % | 7.73 | 33.4 % | 10.66 | 21.6 % |
+| 1 GiB | blocks | 54.2 % | 5.56 | 53.4 % | 7.46 | 37.2 % |
+| 8 GiB | blocks | 75.1 % | 3.14 | 72.3 % | 4.43 | 46.7 % |
+| 256 MiB | heat | 66.4 % | 4.41 | 60.0 % | 6.39 | 45.6 % |
+| 1 GiB | heat | 73.5 % | 3.53 | 67.0 % | 5.29 | 49.1 % |
+| 4 GiB | heat | 84.6 % | 2.07 | 80.0 % | 3.21 | 54.4 % |
+| 8 GiB | heat | 85.8 % | 1.90 | 81.5 % | 2.96 | 56.3 % |
+
+- **A cache of rows that starts empty is full of all it can use at 128 to 256 MiB.** The rest are
+  rows no text of the run asked for before. The short run reaches that point at 64 MiB: 44.1 % of
+  the prompt rows, 29.6 % at 16 MiB. A longer run needs more, so 256 MiB is no bound for a day.
+- **Blocks need far more room.** The rows of a text are spread over the table by the hash, so a
+  block brings 56 other rows along that are seldom wanted.
+- **Past 256 MiB only rows help that nobody asked for yet:** the neighbours in a block, or better,
+  rows chosen by heat. How far "heat" goes depends on the texts it
+  was made from: these were mostly Rust, as the agents' files are. Prose alone was not tried.
+
+**Against the engine.** A build that takes the size from the environment counted its own lookups and
+reads. The play is within about 3 % of them:
+
+| Run | Cache | Reads of the engine | Reads of the play |
+| --- | ---: | ---: | ---: |
+| short, five runs | 16 MiB | 936 000 to 963 000 | 963 000 |
+| short, five runs | 256 MiB | 800 000 to 815 000 | 825 000 |
+| long, one run | 16 MiB | 3 106 000 | 3 087 000 |
+
+**Speed.** The short run, A B A B B A B A B A, a server of its own each; the 1-minute load was 4 to
+11 before a run, mostly from the runs themselves. Sums over the 48 requests:
+
+| Cache | Turns a minute | Mean | Prompts, s | Replies, s | Experts computed on the CPU |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 16 MiB | 27.85, 27.75, 27.28, 27.77, 27.97 | 27.7 | 57.6 | 283.0 | 221 000 |
+| 256 MiB | 25.82, 26.63, 27.76, 25.96, 26.96 | 26.6 | 53.2 | 301.3 | 267 000 |
+
+The larger cache made 15 % fewer reads and the prompts 8 % shorter, but the run was no faster: 4 %
+fewer turns a minute. The replies took longer where more experts were computed on the CPU. Why there
+were more of them was not looked into; the loads also gave 4480 to 4560 experts a slot in VRAM, with
+either size. So this is no case yet for a larger cache on this machine.
+
+Not measured: a drafter, a slower drive, one request alone, "heat" in the engine, and rows computed
+again after a resume (the engine asked for 1 to 3 % more rows than the play).
