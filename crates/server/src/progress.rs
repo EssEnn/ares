@@ -1,6 +1,6 @@
 //! What a load has done so far, and what it took (#312), for clients and for the log.
 //!
-//! The loaders (`load/`) say where they are with [`phase`], `doing`, [`total`] and [`took`], from
+//! The loaders (`load/`) say where they are with [`phase`], `doing` and [`total`], from
 //! the thread that runs the load; [`Models`](crate::models::Models) opens the account with [`begin`]
 //! and closes it with [`finish`], and anyone may read an open one with [`of`] (`GET /v1/models`,
 //! `GET /models/sse`). The bytes done are the weights the process has uploaded to devices since
