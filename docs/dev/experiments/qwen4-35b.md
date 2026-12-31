@@ -3144,9 +3144,11 @@ reads. The play is within about 3 % of them:
 | 256 MiB | 25.82, 26.63, 27.76, 25.96, 26.96 | 26.6 | 53.2 | 301.3 | 267 000 |
 
 The larger cache made 15 % fewer reads and the prompts 8 % shorter, but the run was no faster: 4 %
-fewer turns a minute. The replies took longer where more experts were computed on the CPU. Why there
-were more of them was not looked into; the loads also gave 4480 to 4560 experts a slot in VRAM, with
-either size. So this is no case yet for a larger cache on this machine.
+fewer turns a minute. The replies took longer where more experts were computed on the CPU. The
+larger cache did not take their room: the tier in RAM held 6160 to 6280 experts at 16 MiB and 6200
+to 6280 at 256 MiB, and the loads gave 4480 to 4560 and 4480 to 4520 a slot in VRAM. What each load
+measured for a job of the CPU was not logged in these runs. So this is no case yet for a larger
+cache on this machine.
 
 Not measured: a drafter, a slower drive, one request alone, "heat" in the engine, and rows computed
 again after a resume (the engine asked for 1 to 3 % more rows than the play).
