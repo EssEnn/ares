@@ -20,11 +20,10 @@ How an option is written:
 | switch | `--log-text`, `--no-reasoning-preserve` | takes no value |
 | size | `16G`, `512M`, `1.5G` | binary units `K`, `M`, `G`, `T`, upper or lower case, `B` or `iB` after them allowed; a number alone is bytes |
 
-An option given twice is an error, except `--chat-var`. An unknown name is
-refused; for the names of llama-server that Ares has under another name, or has
-no need of, the error names the option of Ares that does the job (`-c` is
-`--context`, `-ts` is `--shares`) or says why there is none (`-ngl`: all of a
-model is on the devices).
+An option given twice is an error, except `--chat-var`, `--lora` and `--lora-scaled`. An
+unknown name is refused; for the names of llama-server that Ares has under another name, or
+has no need of, the error names the option of Ares that does the job (`-c` is `--context`,
+`-ts` is `--shares`) or says why there is none (`-ngl`: all of a model is on the devices).
 
 Every option is also an environment variable and a key of the config file (see
 [below](#the-environment)). *Server* options hold for the whole server and never
@@ -42,7 +41,7 @@ stand in a section of a preset file; all other options are options of a model.
 | `--list-devices` | Print the devices of the machine and exit, one line each: the name `--devices` takes (`CUDA0`, `ROCm0` for an AMD card through HIP, `Vulkan1`, as llama.cpp names devices), the backend, the GPU, its memory (and what is free, on NVIDIA and AMD cards), whether the memory is its own or the system's (unified, an integrated GPU) and the displays it drives. A Vulkan device llama.cpp leaves out (no discrete or integrated GPU, no 16-bit storage, or a GPU another driver lists too) has no name: the line says why and the loader's number `--devices` takes for it. A backend whose driver fails or reports no device says so. | |
 | `--model <PATH or NAME>` | The GGUF model file to serve (any part of a split model), or a model by name: `qwen4-35b-a3b`, `qwen3.8-27b`, `qwen3.8-flash-next`, `muse-glimmer` or `mistral-5-nano`, in any case of letters (see [A model by name](#a-model-by-name)). A file of such a name is `./qwen3.8-27b`. Not with `--models-preset`. | none: `--model` or `--models-preset` is needed |
 | `--quant <NAME>` | The quant of a model by name, any that unsloth has of it, in any case of letters (`UD-Q4_K_XL`). With a file it is an error: the file is the quant. | the one Ares recommends for the machine, chosen once and kept |
-| `--models-dir <DIR>` | Where models by name and drafters are kept. | `$XDG_DATA_HOME/ares/models` (an absolute path only), else `~/.local/share/ares/models`; with neither variable the option is needed |
+| `--models-dir <DIR>` | Where models by name and drafters are kept. | `$XDG_DATA_HOME/ares/models` (an absolute path only), else `~/.local/share/ares/models`; when both are unset the option is needed |
 | `--models-preset <FILE>` | Server option. Serve several models from a preset file (see [The preset file](#the-preset-file)). | none |
 | `--host <ADDR>` | Server option. Address to listen on. | `127.0.0.1` |
 | `--port <PORT>` | Server option. Port to listen on; `0` picks a free one. | `8000` |
@@ -53,8 +52,10 @@ stand in a section of a preset file; all other options are options of a model.
 `--model qwen3.8-27b` (or `model = qwen3.8-27b` in a section of a preset file) serves unsloth's
 GGUF files of the model. Files that are not in the models directory are fetched first:
 
-- **From where.** `unsloth/Qwen3.8-27B-GGUF` and `unsloth/Qwen3.8-Flash-Next-GGUF` on Hugging Face, at
-  the revision this version of Ares names, over TLS with the certificate verified. Each file must
+- **From where.** The unsloth repositories of the five models by name on Hugging Face
+  (`unsloth/Qwen3.8-27B-GGUF`, `unsloth/Qwen3.8-Flash-Next-GGUF`, `unsloth/Qwen4-35B-A3B-GGUF`,
+  `unsloth/Muse-Glimmer-1.5-30B-GGUF` and `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`), at the
+  revision this version of Ares names, over TLS with the certificate verified. Each file must
   have the size and the sha256 of Ares's table before it gets its name; a download with another one
   is deleted after a second try. The requests carry a generic user agent and nothing else: no token,
   no name, no version. These files and the model's official drafters
@@ -118,8 +119,8 @@ What is left out is decided from the devices and the model, and the log says how
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--devices <LIST>` | Devices to use and their order: by name across backends as llama.cpp names them (`CUDA0,CUDA1`, `ROCm0`, `Vulkan0`; `--list-devices` lists them), which also chooses the backend, or by the driver's number on the load's backend (`0,1`). `CUDAn` is CUDA's device `n`, `ROCmN` HIP's device `N`. `VulkanN` is the device at place `N` of llama.cpp's Vulkan list: the discrete and integrated GPUs with 16-bit storage, one device per GPU (where two drivers expose one GPU, the one llama.cpp prefers, such as RADV over AMDVLK), in the loader's order; a number is the loader's own index, which counts every Vulkan device. One list names devices of one backend, and either names or numbers. The first is the main device: a model on one device of several goes there, and with `--split tensor` a mixture's mixer (the streams, the attention, the head) is the first device named; a split by layers follows the order ([hardware.md](hardware.md#the-roles-of-the-cards)). A CUDA or HIP device of a class this build does not run is skipped. | all devices the driver reports (on Vulkan without the second driver of a GPU, as llama.cpp), the fastest first by a copy rate measured at load (a tie within 5 % keeps the driver's order; `--shares` keeps the driver's order); the log says the order and why |
-| `--backend <NAME>` | `cuda`: the devices run through CUDA (the GPU classes it was tested on, [hardware.md](hardware.md)). `hip`: AMD's cards run through ROCm's HIP, in a build with kernels for them; RDNA 3 and RDNA 2 are for testers ([hardware.md](hardware.md#amd-cards-through-hip)). `vulkan`: the devices run through the Vulkan backend: one device, or a split by layers over several (a mixture not on AMD's drivers) ([hardware.md](hardware.md#vulkan)). The log says which backend runs each device. Devices named by name in `--devices` choose the backend, and a `--backend` that names another one is refused. One server runs `cuda` or `hip`, not both, each beside `vulkan`. | `cuda` where the CUDA driver reports a device of a class this build runs; else `hip` where every card is an RDNA 4 card and the build has kernels for it; else `vulkan`; a CUDA driver that fails refuses the load ([hardware.md](hardware.md#gpus)) |
-| `--split <KIND>` | `single`: one device holds the model (of several devices, the 27B takes the first that holds it, Flash-Next, Qwen4 35B-A3B and Mistral 5 Nano the main device, the first of the order; `--devices` may not name several). `tensor`: every device holds a slice of every block (Flash-Next and Qwen4 35B-A3B: the first device holds the streams and the attention, the others shares of the recurrent heads and of the experts); refused by name for Mistral 5 Nano, whose experts are narrower than the model. `layer`: every device holds a range of blocks; Flash-Next, Qwen4 35B-A3B and Mistral 5 Nano on two or more devices time a few ranges at load and keep the fastest, unless `--shares` names them (below). | `single` on one device. 27B: `single` when one device holds the model with the context `--context` names, or without it 8192 tokens (the model's own, if less); else `tensor` (on Vulkan devices `layer`; `tensor` is refused there). Flash-Next and Qwen4 35B-A3B: `tensor` on two devices that can write each other's memory (peer access), else `layer` (`--split tensor` without peer access exchanges through page-locked host memory); on three or more devices `layer` (`--split tensor` puts them on every layer, each pair exchanging by its own route). Mistral 5 Nano: `layer` on two or more devices (`tensor` is refused there). On Vulkan Flash-Next, Qwen4 35B-A3B and Mistral 5 Nano take `layer` over several NVIDIA devices, and one card on AMD's drivers (`tensor` is refused there). On two or more devices the first start compares those ways with the main card alone and keeps the fastest for these settings ([hardware.md](hardware.md#one-card-or-two)) |
+| `--backend <NAME>` | `cuda`: the devices run through CUDA (the GPU classes it was tested on, [hardware.md](hardware.md)). `hip`: AMD's cards run through ROCm's HIP, in a build with kernels for them; RDNA 3 and RDNA 2 are for testers ([hardware.md](hardware.md#amd-cards-through-hip)). `vulkan`: the devices run through the Vulkan backend: one device, or a split by layers over several (a mixture on AMD's drivers stays on one card) ([hardware.md](hardware.md#vulkan)). The log says which backend runs each device. Devices named by name in `--devices` choose the backend, and a `--backend` that names another one is refused. One server runs `cuda` or `hip`, not both, each beside `vulkan`. | `cuda` where the CUDA driver reports a device of a class this build runs; else `hip` where every card is an RDNA 4 card and the build has kernels for it; else `vulkan`; a CUDA driver that fails refuses the load ([hardware.md](hardware.md#gpus)) |
+| `--split <KIND>` | `single`: one device holds the model (of several devices, the 27B takes the first that holds it, Flash-Next, Qwen4 35B-A3B and Mistral 5 Nano the main device, the first of the order; `--devices` may not name several). `tensor`: every device holds a slice of every block (Flash-Next and Qwen4 35B-A3B: the first device holds the streams and the attention, the others shares of the recurrent heads and of the experts); refused by name for Mistral 5 Nano, whose experts are narrower than the model. `layer`: every device holds a range of blocks; Flash-Next, Qwen4 35B-A3B and Mistral 5 Nano on two or more devices time a few ranges at load and keep the fastest, unless `--shares` names them (below). | `single` on one device. 27B: `single` when one device holds the model with the context `--context` names, or without it 8192 tokens (the model's own, if less); else `tensor` (on Vulkan devices `layer`; `tensor` is refused there). Flash-Next and Qwen4 35B-A3B: `tensor` on two CUDA devices that can write each other's memory (peer access), else `layer` (`--split tensor` without peer access exchanges through page-locked host memory); on three or more devices `layer` (`--split tensor` puts them on every layer, each pair exchanging by its own route). Mistral 5 Nano: `layer` on two or more devices (`tensor` is refused there). On HIP Flash-Next, Qwen4 35B-A3B and Mistral 5 Nano take `layer` on several devices (`tensor` is refused there). On Vulkan Flash-Next, Qwen4 35B-A3B and Mistral 5 Nano take `layer` over several NVIDIA devices, and one card on AMD's drivers (`tensor` is refused there). On two or more devices the first start compares those ways with the main card alone and keeps the fastest for these settings ([hardware.md](hardware.md#one-card-or-two)) |
 | `--shares <LIST>` | Each device's share of the weights under a split, such as `0.625,0.375`, in the order of the devices: the order `--devices` names, or without it the driver's order (the order `--list-devices` prints), which `--shares` then keeps instead of the measured one. Refused for Flash-Next, Qwen4 35B-A3B and Mistral 5 Nano unless `--split layer` is named, where it gives each device that share of the layers. | in proportion to each device's copy rate measured at load (the memory bandwidth each device reports where one is not measured; `ares setup`'s estimate measures it the same way), lowered where a device's memory is too small for its share. A split by layers of Flash-Next, Qwen4 35B-A3B or Mistral 5 Nano over two or more devices: the load times a step of the model's rows on an even split and on three that give the devices first in the order more of the layers, each device less than the one before it (with two devices the first takes 65, 80 or 90 %), and keeps the fastest that fits; the first load pays 10 to 15 s for it, later loads of the same model on the same cards with the same binary read it from the directory of the usage profiles (`--cache`, else `~/.cache/ares`), and the log says which split was kept. Where none fits, the split that gives every device the largest share of its layers' expert slots; `ares setup`'s estimate takes that one too |
 
 ## Sequence state
@@ -329,7 +330,8 @@ turned into an underscore, in capitals.
 | `--no-reasoning-preserve` | `ARES_REASONING_PRESERVE=false` |
 
 - `ARES_CONFIG=<FILE>` names the config file when the command line names none.
-- An option that may repeat (`--chat-var`) takes one value from the environment.
+- An option that may repeat (`--chat-var`, `--lora`, `--lora-scaled`) takes one value from the
+  environment.
 - Variables without the `ARES_` prefix are never read: a shell's `CTX` or
   `CONTEXT` changes nothing.
 - A value is checked as on the command line, and an error names the variable.
@@ -346,7 +348,7 @@ reader as the preset file, without sections.
 | a line that begins with `#` or `;` | a comment; only whole lines are comments |
 | an empty line | nothing |
 
-- A key stands once, except `chat-var`.
+- A key stands once, except `chat-var`, `lora` and `lora-scaled`.
 - Server options and `models-preset` may stand here; `config`, `help`, `version` and the
   options of the self-check may not.
 - `[section]` lines are an error: several models go in a preset file.
@@ -423,7 +425,7 @@ drafters = mtp
 
 | Key | Meaning | Default |
 | --- | --- | --- |
-| a model option without the dashes (`model`, `context`, `kv`, `drafters`, `temperature`, ...) | as on the command line; `chat-var` may stand several times | as on the command line |
+| a model option without the dashes (`model`, `context`, `kv`, `drafters`, `temperature`, ...) | as on the command line; `chat-var`, `lora` and `lora-scaled` may stand several times | as on the command line |
 | `ram` | in `[*]`: the most RAM of the server, for all models together; in a model's section: that model's part of it, booked whole. Models without a part of their own share what the parts leave: each takes of it for sure what it locks to run, and their tiers of experts and prompt caches divide the rest as they go (see [Several models at once](#several-models-at-once)) | all the machine has |
 | `aliases` | more ids the model answers to, separated by commas; only in a model's section | none |
 | `load-on-startup` | `true`: loaded when the server starts, not at its first request | `false` |

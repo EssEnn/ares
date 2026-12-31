@@ -502,9 +502,9 @@ pub const OPTIONS: &[Opt] = &[
         "cuda: the devices run through CUDA (the GPU classes it was tested on)\n\
          hip: AMD's cards run through ROCm (in a build with kernels for them; \
          RDNA 3 and RDNA 2 are for testers)\n\
-         vulkan: the devices run through the Vulkan backend (every GPU with a Vulkan driver, \
-         but Intel and integrated GPUs are not supported yet; one device or --split layer; a \
-         mixture of experts runs on one AMD card)\n\
+         vulkan: the devices run through the Vulkan backend: every GPU with a Vulkan driver, \
+         Intel and integrated ones tried on one device; one device, or a split by layers over \
+         several (a mixture on AMD's drivers stays on one card)\n\
          [default: cuda where the CUDA driver reports a device of a class this build runs; \
          else hip where every card is an RDNA 4 card the build has kernels for; else vulkan]",
     )
@@ -513,21 +513,28 @@ pub const OPTIONS: &[Opt] = &[
         "--split",
         "<KIND>",
         "single: one device holds the model\n\
-         tensor: every device holds a slice of every block (Qwen3.8-Flash-Next: two devices)\n\
-         layer: every device holds a range of blocks\n\
-         [default: single on one device. For the 27B single if one device holds the model \
-         with the context named (8192 tokens without --context), else tensor; for \
-         Qwen3.8-Flash-Next tensor on two devices that can write each other's memory, else \
-         layer, whose bounds a mixture times at load unless --shares names them]",
+         tensor: every device holds a slice of every block; of a mixture the first device holds \
+         the streams and the attention, the others shares of the recurrent heads and of the \
+         experts; refused on Vulkan, and for a mixture on HIP and where its experts are \
+         narrower than the model\n\
+         layer: every device holds a range of blocks; a mixture times a few ranges at load and \
+         keeps the fastest, unless --shares names them\n\
+         [default: single on one device. A dense model: single if one device holds it with the \
+         context named (8192 tokens without --context), else tensor, or layer on Vulkan. A \
+         mixture: tensor on two CUDA devices that can write each other's memory (peer access), \
+         else layer; with --split tensor and no peer access the devices exchange through \
+         page-locked host memory. On three or more devices, on HIP and on Vulkan a mixture goes \
+         layer; Vulkan on AMD's drivers keeps it on one card. On two or more devices the first \
+         start compares the ways with the main card alone and keeps the fastest]",
     )
     .choices(&["single", "tensor", "layer"]),
     Opt::model(
         "--shares",
         "<LIST>",
         "Each device's share of the weights under a split: 0.625,0.375. For a mixture of \
-         experts (Qwen3.8-Flash-Next, Qwen4-35B-A3B) only with --split layer, where it names \
-         each device's share of the layers [default: by the copy rate measured at load, as far \
-         as their memory allows; for a mixture's layers the fastest of a few splits timed at \
+         experts only with --split layer, where it names each device's share of the layers \
+         [default: by the copy rate measured at load, as far as their memory allows; for a \
+         mixture's layers the fastest of a few splits timed at \
          load (10 to 15 s at the first load, then remembered for the same model, cards and \
          binary), or where none fits the split that follows the devices' memory]",
     ),
@@ -668,10 +675,10 @@ pub const OPTIONS: &[Opt] = &[
         "--batch-size",
         "<ROWS>",
         "Most rows of prompt in one step while a prompt is read alone. Above --ubatch-size \
-         only for a mixture of experts (Qwen3.8-Flash-Next, Qwen4-35B-A3B): its expert slots in \
-         VRAM lend the room for the step's rows for its time, and every expert is read once a \
-         step, not once per --ubatch-size rows. With K and V in f16 or q8 and no DFlash drafter \
-         such a step is read layer by layer, and a request that arrives waits for a piece of \
+         only for a mixture of experts: its expert slots in VRAM lend the room for the step's \
+         rows for its time, and every expert is read once a step, not once per --ubatch-size \
+         rows. With K and V in f16 or q8 and no DFlash drafter such a step is read layer by \
+         layer, and a request that arrives waits for a piece of \
          it; otherwise it waits for the step in flight [default: for a mixture of experts 32768 \
          layer by layer, else 8192, as far as the slots can lend the room; for a dense \
          model --ubatch-size]",
@@ -686,7 +693,9 @@ pub const OPTIONS: &[Opt] = &[
          prompt read alone runs in (no wider than --batch-size), whose scratch is VRAM the \
          expert slots lend for the prompt and give back after it, and the model keeps the \
          devices' rows [default: what a thirty-second of the smaller device's \
-         memory holds for a mixture of experts, 512 for a dense model]",
+         memory holds for a mixture of experts; for a dense model 512, or 1024 where that \
+         reads prompts faster and the context leaves the VRAM for it and --ram the memory it \
+         locks]",
     )
     .short("-ub"),
     Opt::model(
@@ -1176,8 +1185,8 @@ pub const OPTIONS: &[Opt] = &[
          and the small model against the CPU on every device, and fixed benchmarks of the \
          models found. Writes a JSON report and a summary for a hardware report; nothing is sent \
          anywhere. quick takes a few minutes, full adds contexts of 32k tokens and repeats. \
-         Besides the two options below it takes only --ram, --vram, --devices, --log-format \
-         and --log-file (the log goes beside the report without one)",
+         Besides the two options below it takes only --models-dir, --ram, --vram, --devices, \
+         --log-format and --log-file (the log goes beside the report without one)",
     )
     .heading("The self-check, on the command line only."),
     Opt::command(
@@ -1872,5 +1881,228 @@ mod tests {
         for architecture in &architectures {
             assert!(crate::load::is_implemented(architecture), "{architecture}");
         }
+    }
+
+    /// The cells of a Markdown table row, with `\|` kept as a literal pipe.
+    fn table_cells(line: &str) -> Vec<String> {
+        let mut cells = Vec::new();
+        let mut cell = String::new();
+        let mut chars = line.trim().chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\\' && chars.peek() == Some(&'|') {
+                chars.next();
+                cell.push('|');
+            } else if c == '|' {
+                cells.push(cell.trim().to_owned());
+                cell.clear();
+            } else {
+                cell.push(c);
+            }
+        }
+        cells.push(cell.trim().to_owned());
+        if cells.first().is_some_and(|cell| cell.is_empty()) {
+            cells.remove(0);
+        }
+        if cells.last().is_some_and(|cell| cell.is_empty()) {
+            cells.pop();
+        }
+        cells
+    }
+
+    /// The text between backticks in `cell`, in order.
+    fn backticked(cell: &str) -> Vec<String> {
+        let mut tokens = Vec::new();
+        let mut rest = cell;
+        while let Some(open) = rest.find('`') {
+            let after = &rest[open + 1..];
+            let Some(close) = after.find('`') else { break };
+            tokens.push(after[..close].trim().to_owned());
+            rest = &after[close + 1..];
+        }
+        tokens
+    }
+
+    fn name_and_placeholder(token: &str) -> (&str, Option<&str>) {
+        match token.find(char::is_whitespace) {
+            Some(at) => (&token[..at], Some(token[at..].trim())),
+            None => (token, None),
+        }
+    }
+
+    /// One row of an `| Option | Meaning | ... |` table of `docs/user/options.md`.
+    struct PageOption {
+        line: usize,
+        raw: String,
+        first: String,
+        meaning: String,
+        default: String,
+        flag: String,
+    }
+
+    /// A dash name in a backticked token, before a space or `=`.
+    fn dash_word(token: &str) -> &str {
+        token.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("")
+    }
+
+    /// The dash names a row's first cell gives, sorted and without repeats.
+    fn dash_words(cell: &str) -> Vec<String> {
+        let mut words: Vec<String> = backticked(cell)
+            .into_iter()
+            .map(|token| dash_word(&token).to_owned())
+            .filter(|word| word.starts_with('-'))
+            .collect();
+        words.sort();
+        words.dedup();
+        words
+    }
+
+    /// Whether `word` stands in `cell` as a whole word.
+    fn has_word(cell: &str, word: &str) -> bool {
+        cell.match_indices(word).any(|(at, _)| {
+            let before = cell[..at].chars().next_back();
+            let after = cell[at + word.len()..].chars().next();
+            !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    }
+
+    fn page_option(line_number: usize, cells: &[String], raw: &str) -> PageOption {
+        let first = cells[0].clone();
+        let meaning = cells.get(1).cloned().unwrap_or_default();
+        let default = cells.last().cloned().unwrap_or_default();
+        let flag = backticked(&first)
+            .into_iter()
+            .map(|token| dash_word(&token).to_owned())
+            .find(|word| word.starts_with("--"))
+            .expect("an option row's first cell names a long option");
+        PageOption { line: line_number, raw: raw.trim().to_owned(), first, meaning, default, flag }
+    }
+
+    fn options_page() -> String {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/user/options.md");
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+    }
+
+    /// A default is compared only where both sides give one plain value, not a
+    /// sentence or a phrase.
+    fn plain_value(text: &str) -> Option<&str> {
+        let text = text.trim();
+        let text = if text.len() >= 2 && text.starts_with('`') && text.ends_with('`') {
+            &text[1..text.len() - 1]
+        } else {
+            text
+        };
+        (!text.is_empty() && !text.chars().any(char::is_whitespace)).then_some(text)
+    }
+
+    #[test]
+    fn the_options_page_and_the_option_table_agree() {
+        let text = options_page();
+        let mut rows = Vec::new();
+        let mut in_option_table = false;
+        for (index, line) in text.lines().enumerate() {
+            let trimmed = line.trim_end_matches('\r');
+            if !trimmed.trim_start().starts_with('|') {
+                in_option_table = false;
+                continue;
+            }
+            let cells = table_cells(trimmed);
+            if cells.len() >= 2 && cells[0] == "Option" {
+                in_option_table = true;
+                continue;
+            }
+            if in_option_table && cells.len() >= 3 && cells[0].starts_with('`') {
+                rows.push(page_option(index + 1, &cells, trimmed));
+            }
+        }
+        let mut errors = Vec::new();
+        for row in &rows {
+            let Some(opt) = OPTIONS.iter().find(|opt| opt.flag == row.flag) else {
+                errors.push(format!(
+                    "{}: in docs/user/options.md line {} but not in OPTIONS\n  options.md:{}: {}",
+                    row.flag, row.line, row.line, row.raw
+                ));
+                continue;
+            };
+            let mut mismatch = |what: String| {
+                errors.push(format!(
+                    "{}: {what}\n  options.rs help: {}\n  options.md:{}: {}",
+                    opt.flag, opt.help, row.line, row.raw
+                ));
+            };
+            let page_names = dash_words(&row.first);
+            let mut option_names = vec![opt.flag.to_owned()];
+            option_names.extend(opt.short.map(str::to_owned));
+            option_names.extend(opt.off.map(str::to_owned));
+            option_names.sort();
+            if page_names != option_names {
+                mismatch(format!("first cell names {page_names:?}, OPTIONS has {option_names:?}"));
+            }
+            for word in opt.choice_words() {
+                if !has_word(&row.first, word) && !has_word(&row.meaning, word) {
+                    mismatch(format!(
+                        "choice word {word:?} is not in the row's first or Meaning cell"
+                    ));
+                }
+            }
+            if let Some(help_default) = opt.stated_default()
+                && let (Some(a), Some(b)) = (plain_value(help_default), plain_value(&row.default))
+                && a != b
+            {
+                mismatch(format!("default differs: OPTIONS has {a:?}, page has {b:?}"));
+            }
+        }
+        for opt in OPTIONS {
+            if !rows.iter().any(|row| row.flag == opt.flag) {
+                errors.push(format!(
+                    "{}: in OPTIONS but has no row in docs/user/options.md\n  options.rs help: {}",
+                    opt.flag, opt.help
+                ));
+            }
+        }
+        // The environment examples give the variable of their option.
+        let mut in_environment_table = false;
+        for (index, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('|') {
+                in_environment_table = false;
+                continue;
+            }
+            let cells = table_cells(trimmed);
+            if cells.len() >= 2 && cells[0] == "Command line" && cells[1] == "Environment" {
+                in_environment_table = true;
+                continue;
+            }
+            if !in_environment_table || cells.len() < 2 {
+                continue;
+            }
+            let Some(command) = backticked(&cells[0]).into_iter().next() else { continue };
+            let (flag, _) = name_and_placeholder(&command);
+            let flag = flag.split('=').next().unwrap_or(flag);
+            let Some((opt, _)) = find(flag) else {
+                errors.push(format!(
+                    "{flag}: in the environment table of docs/user/options.md line {} but not an option\n  options.md:{}: {}",
+                    index + 1,
+                    index + 1,
+                    trimmed
+                ));
+                continue;
+            };
+            let Some(env) = backticked(&cells[1]).into_iter().next() else { continue };
+            let env = env.split('=').next().unwrap_or(env.as_str());
+            if env != variable_of(opt.flag) {
+                errors.push(format!(
+                    "{}: environment variable differs: OPTIONS gives {}, page gives {env}\n  options.rs help: {}\n  options.md:{}: {}",
+                    opt.flag,
+                    variable_of(opt.flag),
+                    opt.help,
+                    index + 1,
+                    trimmed
+                ));
+            }
+        }
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
 }
