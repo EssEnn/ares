@@ -170,9 +170,11 @@ impl Fp4 {
 
     /// The bytes [`Fp4::quantize`] writes.
     pub fn activation_bytes(n_in: u32, n_batch: u32) -> u64 {
-        // The prototype's rows: at most two of FP8 with its pitch, and a factor.
+        // The prototype's rows: one or two of FP8 with its pitch, and a factor.
+        let terms = fp8_mode().map_or(0, |mode| u64::from(mode.max(1)));
         let fp8 = u64::from(n_batch.next_multiple_of(8))
-            * (2 * u64::from((n_in.div_ceil(64) + 1) | 1) * 64 + 4);
+            * terms
+            * (u64::from((n_in.div_ceil(64) + 1) | 1) * 64 + 4);
         Self::sections(n_in, n_batch).2.max(fp8)
     }
 
