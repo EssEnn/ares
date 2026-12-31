@@ -72,6 +72,21 @@ fn vram_of(server: &Server, model: &str) -> u64 {
     devices.iter().sum()
 }
 
+/// The bytes a line of the log says the tiers gave: `... models gave 4.62 GiB of CUDA0 ...`.
+fn gave_bytes(line: &str) -> f64 {
+    let mut words =
+        line.split("models gave ").nth(1).expect("a line of what the tiers gave").split(' ');
+    let number: f64 = words.next().and_then(|n| n.parse().ok()).expect("a number of bytes");
+    let unit = match words.next() {
+        Some("GiB") => 1u64 << 30,
+        Some("MiB") => 1 << 20,
+        Some("KiB") => 1 << 10,
+        Some("B") => 1,
+        other => panic!("a unit of bytes, not {other:?}: {line}"),
+    };
+    number * unit as f64
+}
+
 fn ask(server: &Server, model: &str) -> serde_json::Value {
     let body = json!({ "model": model, "prompt": "a b c d e f g h", "max_tokens": 12,
                        "temperature": 0, "cache_prompt": false });
@@ -157,13 +172,17 @@ fn two_mixtures_are_loaded_at_once_share_one_pool_and_answer_without_a_load_betw
             "{line}"
         );
     }
-    // The gauge of the first follows what its expert slots gave to the second (#312). Made-up
-    // models leave room for both, and nothing is given.
-    if gave.iter().any(|line| !line.contains(" gave 0 B of ")) {
-        assert!(beside < alone, "{beside} bytes beside the second, {alone} alone");
-    } else {
-        assert_eq!(beside, alone, "nothing was given");
-    }
+    // The gauge of the first follows what its expert slots gave to the second (#312): it falls
+    // by what the log says they gave, to the rounding of the log's figures (two decimals of a
+    // unit, up to 5 MiB a line). Made-up models leave room for both, and nothing is given.
+    let given: f64 = gave.iter().map(|line| gave_bytes(line)).sum();
+    let fell = alone as f64 - beside as f64;
+    let rounding = (5 << 20) as f64 * gave.len() as f64 + 1.0;
+    assert!(
+        (fell - given).abs() <= rounding,
+        "the gauge fell by {fell} bytes ({alone} alone, {beside} beside the second), the log \
+         says the tiers gave {given}"
+    );
     // The two share one RAM limit: what the process holds of its own (not the pages of the
     // model files) stays below it, with room for the devices' contexts and the heap.
     let status = std::fs::read_to_string(format!("/proc/{}/status", server.pid())).unwrap();
