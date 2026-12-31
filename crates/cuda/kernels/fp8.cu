@@ -28,7 +28,11 @@ constexpr int I = 128, J = 128, WM = 4, WN = 2, NT = WM * WN * 32;
 constexpr int MT = I / WM / 16, NTL = J / WN / 8;
 constexpr int PITCH = 80;  // 64 codes and 16 bytes, so that the rows of an ldmatrix meet no bank twice
 constexpr uint32_t A_TILE = I * PITCH, B_TILE = J * PITCH, STAGE = A_TILE + B_TILE;
-constexpr uint32_t TABLE = 2 * STAGE, SCALES = TABLE + 128 * 8, BYTES = SCALES + 2 * (I + J) * 4;
+constexpr uint32_t TABLE = 2 * STAGE, SCALES = TABLE + 128 * 8, RAW = SCALES + 2 * (I + J) * 4;
+// The file's blocks of 256 values of every weight row, for two such groups: 144 bytes a row, nine copies
+// of 16 bytes. Loading the words of a block into registers from 128 rows held the kernel to 0.6 of
+// what it does without those loads.
+constexpr uint32_t GROUP_BYTES = 4 * 36, BYTES = RAW + 2 * I * GROUP_BYTES;
 constexpr int BLOCK_BYTES = 36;
 constexpr float UNIT = 8.0f;  // the weights are held at an eighth: 2688 becomes 336
 
@@ -116,7 +120,6 @@ static __device__ __forceinline__ void product(const uint8_t* __restrict__ w, co
 
     // Thread tid takes the 32 values `tid % 2` of the step of weight row tid / 2.
     const uint32_t r = tid / 2, item = tid % 2;
-    const uint8_t* const from = w + static_cast<size_t>(min(row0 + r, n_out - 1)) * (n_in / 64) * BLOCK_BYTES;
     const uint8_t* b_src[2];
     uint32_t b_dst[2];
     bool b_on[2];
@@ -127,12 +130,21 @@ static __device__ __forceinline__ void product(const uint8_t* __restrict__ w, co
         b_dst[u] = A_TILE + c * PITCH + 16 * s;
         b_on[u] = col0 + c < rows;
     }
+    // Asks for what the block of step `step` has beyond the blocks before it in its group.
+    const auto fetch = [&](uint32_t step) {
+        const uint32_t b = step % 4, first = b == 0 ? 0 : 2 * b + 1, count = b == 0 ? 3 : 2;
+        for (uint32_t i = tid; i < count * I; i += NT) {
+            const uint32_t row = i / count, at = 16 * (first + i % count);
+            const uint8_t* const src = w + static_cast<size_t>(min(row0 + row, n_out - 1)) * steps * BLOCK_BYTES + static_cast<size_t>(step / 4) * GROUP_BYTES + at;
+            ares_cp_async16(sm + RAW + ((step / 4 & 1) * I + row) * GROUP_BYTES + at, src, 16u);
+        }
+    };
     const auto load = [&](uint32_t step) {
-        const uint8_t* const block = from + static_cast<size_t>(step) * BLOCK_BYTES;
+        const uint32_t* const block = reinterpret_cast<const uint32_t*>(sm + RAW + ((step / 4 & 1) * I + r) * GROUP_BYTES + step % 4 * BLOCK_BYTES);
+        const uint32_t* const q = block + 1 + 4 * item;
         Raw raw;
-        raw.scales = __ldg(reinterpret_cast<const uint32_t*>(block));
-        const uint32_t* const q = reinterpret_cast<const uint32_t*>(block + 4 + 16 * item);
-        raw.q = make_uint4(__ldg(q), __ldg(q + 1), __ldg(q + 2), __ldg(q + 3));
+        raw.scales = block[0];
+        raw.q = make_uint4(q[0], q[1], q[2], q[3]);
         return raw;
     };
     const auto store = [&](const Raw& raw, uint32_t stage) {
@@ -182,14 +194,13 @@ static __device__ __forceinline__ void product(const uint8_t* __restrict__ w, co
         }
     };
 
-    Raw held = load(0), ahead = held;
-    __syncthreads();
+    fetch(0);
+    fetch(1);
     copy(0, 0);
     ares_cp_commit();
-    store(held, 0);
-    if (steps > 1) {
-        held = load(1);
-    }
+    ares_cp_wait_all();
+    __syncthreads();
+    store(load(0), 0);
     for (uint32_t step = 0; step < steps; step++) {
         const uint32_t stage = step & 1;
         ares_cp_wait_all();
@@ -197,10 +208,10 @@ static __device__ __forceinline__ void product(const uint8_t* __restrict__ w, co
         if (step + 1 < steps) {
             copy(step + 1, stage ^ 1);
         }
-        ares_cp_commit();
         if (step + 2 < steps) {
-            ahead = load(step + 2);
+            fetch(step + 2);
         }
+        ares_cp_commit();
         const uint8_t* const a_base = sm + stage * STAGE;
         const uint8_t* const b_base = a_base + A_TILE;
 #pragma unroll
@@ -234,8 +245,7 @@ static __device__ __forceinline__ void product(const uint8_t* __restrict__ w, co
                 }
             }
             if (k == 0 && step + 1 < steps) {
-                store(held, stage ^ 1);
-                held = ahead;
+                store(load(step + 1), stage ^ 1);
             }
         }
 #pragma unroll

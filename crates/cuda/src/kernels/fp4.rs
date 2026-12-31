@@ -35,7 +35,7 @@ const TERMS: u32 = 2;
 const BATCH_ROWS: u32 = 128;
 const WEIGHT_ROWS: u32 = 128;
 const THREADS: u32 = 384;
-const FP8_SHARED: u32 = 4 * 128 * 80 + 128 * 8 + 4 * 128 * 4;
+const FP8_SHARED: u32 = 90 << 10;
 const SHARED: u32 = 3 * (256 + 128) * 64 + 2 * 256 * 16 + 3 * 128 * 8 + 128;
 
 /// The arguments of `ares_fp4_product`, field by field those of `Params`.
@@ -147,7 +147,11 @@ impl Fp4 {
 
     /// The prototype for class 8.9 in `mode` (`fp8_mode`).
     pub fn load_fp8(device: &Device, mode: u32) -> Result<Self> {
-        let module = Module::built(device, &FP8)?;
+        // For trying kernels without a build: a fat binary in place of the crate's own.
+        let module = match std::env::var_os("ARES_FP8_IMAGE") {
+            Some(path) => Module::load(device, &std::fs::read(path).expect("ARES_FP8_IMAGE"))?,
+            None => Module::built(device, &FP8)?,
+        };
         let product = module.function(&format!("ares_fp8_product_{mode}"))?;
         product.allow_dynamic_shared(FP8_SHARED)?;
         let quantize = module.function(&format!("ares_fp8_quantize_{mode}"))?;
