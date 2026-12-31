@@ -20,11 +20,13 @@
 //! - **rows**: the cache of today, larger. It keeps single rows and starts empty;
 //! - **pages**: it keeps the whole 4 KiB blocks that were read. It starts empty too;
 //! - **heat** (with `--heat`): the rows that the texts of `--heat` ask for most, read at the load
-//!   and never given up, beside a cache of rows of [`RECENT`] bytes that the size includes. A path is a file or a directory
-//!   of source files and documents. Name texts that the run does not hold.
+//!   and never given up, beside a cache of rows of [`RECENT`] bytes that the size includes. A path
+//!   is a file or a directory of source files and documents. Name texts that the run does not hold.
 //!
 //! Every run is played from its start with an empty cache. The rows a drafter asks for, and rows
 //! that are computed again after a resume from a checkpoint, are not played.
+//! Missing rows go into the cache in sorted order here, in the engine in the order their reads end,
+//! so a full cache may give up other rows than the engine's.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
