@@ -3262,12 +3262,40 @@ reads. The play is within about 3 % of them:
 | 16 MiB | 27.85, 27.75, 27.28, 27.77, 27.97 | 27.7 | 57.6 | 283.0 | 221 000 |
 | 256 MiB | 25.82, 26.63, 27.76, 25.96, 26.96 | 26.6 | 53.2 | 301.3 | 267 000 |
 
-The larger cache made 15 % fewer reads and the prompts 8 % shorter, but the run was no faster: 4 %
-fewer turns a minute. The replies took longer where more experts were computed on the CPU. The
-larger cache did not take their room: the tier in RAM held 6160 to 6280 experts at 16 MiB and 6200
-to 6280 at 256 MiB, and the loads gave 4480 to 4560 and 4480 to 4520 a slot in VRAM. What each load
-measured for a job of the CPU was not logged in these runs. So this is no case yet for a larger
-cache on this machine.
+The larger cache made 15 % fewer reads and the prompts 8 % shorter, but the run was no faster. The
+ranges overlap, and the 4 % fewer turns a minute are within the spread of the runs. Longer replies
+went with more experts computed on the CPU.
+
+The runs do not all have the same work id: files the agents read changed between them. The first two
+of each row share one id and the last three another. Within each id the order is the same: 27.8
+against 26.2, and 27.7 against 26.9.
+
+**Why the CPU computed more.** Three more runs of each size (A B B A A B) kept the full log:
+
+| Cache | Turns a minute | CPU job, one row, us | CPU job, each of eight rows, us | Misses in VRAM | Experts computed on the CPU |
+| ---: | ---: | --- | --- | ---: | ---: |
+| 16 MiB | 28.23 | 93, 104, 111 | 89, 89, 103 | 458 000 | 203 000 |
+| 256 MiB | 26.79 | 115, 126, 143 | 89, 83, 95 | 566 000 | 276 000 |
+| 256 MiB | 28.30 | 96, 123, 113 | 87, 81, 92 | 469 000 | 195 000 |
+| 16 MiB | 28.61 | 101, 128, 128 | 87, 84, 95 | 458 000 | 200 000 |
+| 16 MiB | 27.73 | 92, 102, 114 | 84, 79, 103 | 490 000 | 224 000 |
+| 256 MiB | 27.97 | 125, 139, 148 | 88, 86, 103 | 474 000 | 208 000 |
+
+(The prices are those of the log, by the types Q4_K/Q5_K, Q4_K/Q6_K and Q5_K/Q6_K. The first run has
+a work id of its own, the other five share one.)
+
+- **Not the price measured at load.** It differs between loads, for one row by about a third, but the
+  CPU's work does not follow it: 208 000 experts at the dearest load, 224 000 at the cheapest.
+- **Not the room of the 256 MiB.** The tier in RAM held 6160 to 6280 experts at 16 MiB and 6200 to
+  6280 at 256 MiB in the first ten runs, and 6040 to 6080 in the last six.
+- **The runs differ in how often VRAM misses.** Over all 16 runs the experts on the CPU go with the
+  misses (correlation 0.99), and the turns a minute fall with them (-0.98). The slots in VRAM differ
+  by up to 80 within the first ten loads, and loads with few of them tend to miss more, but at 4520 slots the
+  misses still ran from 491 000 to 612 000. What else makes them differ is open.
+
+Two of the last three runs at 256 MiB computed as few experts on the CPU as those at 16 MiB, so the
+difference of the first ten is no proven effect of the cache. This is no case yet for a larger cache
+on this machine. All of it is one kind of agent run, that of `tools/agent-load.py`.
 
 Not measured: a drafter, a slower drive, one request alone, "heat" in the engine, and rows computed
 again after a resume (the engine asked for 1 to 3 % more rows than the play).
