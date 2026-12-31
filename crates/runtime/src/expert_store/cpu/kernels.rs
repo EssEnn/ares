@@ -125,6 +125,14 @@ impl Activations {
         act
     }
 
+    /// The bytes the three buffers hold.
+    #[cfg(test)]
+    pub(super) fn allocated_bytes(&self) -> usize {
+        self.q.capacity() * size_of::<i8>()
+            + self.sum.capacity() * size_of::<i32>()
+            + self.scale.capacity() * size_of::<f32>()
+    }
+
     /// Row `b`'s activations as the kernel reads them; null pointers where
     /// there are none (a job of another kind).
     pub(super) fn row(&self, b: usize) -> Hidden {
@@ -351,7 +359,7 @@ unsafe fn decode_iq1_m_loads(t: &Tables, blk: *const u8, ib: usize) -> Decoded {
 /// `at` must address two readable bytes.
 #[inline]
 #[target_feature(enable = "avx2,fma,f16c")]
-unsafe fn f16_at(at: *const u8) -> f32 {
+pub(super) unsafe fn f16_at(at: *const u8) -> f32 {
     // SAFETY: the caller's guarantee.
     let bits = unsafe { at.cast::<u16>().read_unaligned() };
     _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(i32::from(bits))))
@@ -452,7 +460,7 @@ unsafe fn decode_iq3_xxs_loads(t: &Tables, blk: *const u8, ib: usize) -> Decoded
 /// `qs` must address 16 readable bytes.
 #[inline]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn nibbles(qs: *const u8) -> __m256i {
+pub(super) unsafe fn nibbles(qs: *const u8) -> __m256i {
     // SAFETY: the caller's guarantee.
     let q = unsafe { _mm_loadu_si128(qs.cast()) };
     let both = _mm256_set_m128i(_mm_srli_epi16::<4>(q), q);
@@ -678,7 +686,7 @@ iq1_gate_up_row!(gate_up_row_iq1_m_loads, decode_iq1_m_loads);
 /// The 6-bit scale and minimum of group `j` (0..8) of a Q4_K or Q5_K block
 /// from its 12 packed bytes (ggml's `get_scale_min_k4`).
 #[inline]
-fn scale_min_k4(j: usize, q: &[u8; 12]) -> (u8, u8) {
+pub(super) fn scale_min_k4(j: usize, q: &[u8; 12]) -> (u8, u8) {
     if j < 4 {
         (q[j] & 63, q[j + 4] & 63)
     } else {
@@ -935,10 +943,10 @@ pub(super) enum Block32 {
 
 impl Block32 {
     /// The kinds, by a number that a kernel can take as a constant.
-    const ALL: [Block32; 7] =
+    pub(super) const ALL: [Block32; 7] =
         [Self::Q4_0, Self::Q4_1, Self::Q5_0, Self::Q5_1, Self::Q8_0, Self::Iq4Nl, Self::Mxfp4];
 
-    fn of(ty: GgmlType) -> Option<Self> {
+    pub(super) fn of(ty: GgmlType) -> Option<Self> {
         Some(match ty {
             GgmlType::Q4_0 => Self::Q4_0,
             GgmlType::Q4_1 => Self::Q4_1,
@@ -964,7 +972,7 @@ impl Block32 {
     }
 
     /// The number of the kind: its place in [`Block32::ALL`].
-    const fn number(self) -> u8 {
+    pub(super) const fn number(self) -> u8 {
         self as u8
     }
 }
@@ -1720,7 +1728,10 @@ fn bytes_of_bits(bits: u32) -> __m256i {
 /// `blk` must address a whole block of `K`'s kind.
 #[inline]
 #[target_feature(enable = "avx2,fma,f16c")]
-unsafe fn decode_block32<const K: u8>(t: &Tables, blk: *const u8) -> (__m256i, f32, f32) {
+pub(super) unsafe fn decode_block32<const K: u8>(
+    t: &Tables,
+    blk: *const u8,
+) -> (__m256i, f32, f32) {
     let kind = Block32::ALL[usize::from(K)];
     // SAFETY: the reads are inside the block of the kind; a nibble indexes
     // the 16 levels.
@@ -1775,7 +1786,7 @@ const fn block32_signed(kind: Block32) -> bool {
 }
 
 /// Whether a kind of [`Block32`] has a minimum per block.
-const fn block32_minimum(kind: Block32) -> bool {
+pub(super) const fn block32_minimum(kind: Block32) -> bool {
     matches!(kind, Block32::Q4_1 | Block32::Q5_1)
 }
 
