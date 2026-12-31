@@ -1151,10 +1151,10 @@ impl Conductor {
             // prompt's reads of experts from the same drive (review 2 of
             // #90). A request that comes in holds them at once.
             let prompting = self.prompting();
+            self.weigh_the_cache();
             if let Err(message) = self.keep_the_floor() {
                 self.fail(message);
             }
-            self.weigh_the_cache();
             let moving = match &mut self.cache {
                 Some(cache) => {
                     cache.hold_writes(prompting);
