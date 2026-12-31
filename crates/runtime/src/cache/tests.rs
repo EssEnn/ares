@@ -1684,6 +1684,29 @@ fn a_long_prompt_gets_places_inside_it_that_spare_more_than_the_experts() {
 }
 
 #[test]
+fn the_tier_is_asked_for_the_places_inside_a_prompt_beside_those_of_kept_texts() {
+    // The tier holds all the room, and seven places inside the prompt are worth more than it. Six
+    // texts are kept, four of them beyond the floor's two places: until now those counted as the
+    // granted ones, and the tier was asked for three.
+    for texts in [0, 1, 6] {
+        let mut f = Following::with("inside-asked", false, 32 * STATE);
+        let _places = f.ram.place_chunks(None, STATE, 32, STATE as usize);
+        (0..texts).for_each(|i| drop(f.turn(i, 4)));
+        let used: Vec<u32> = f.cache.places_in_use().collect();
+        f.ram.hold_places(&used).unwrap();
+        f.cache.policy.prompt_interval = 8;
+        f.tier(&[(1 << 30, 1e-12)], 1e-12);
+        f.ram.book_experts(f.ram.unbooked()).unwrap();
+        f.cache.turn_starts(Owner(90), 64, &[]);
+        let running = vec![Running { owner: Owner(90), reads: true, away: 1.0, step_rows: 16.0 }];
+        f.cache.weigh(&f.pool, &Steps { ran: f.steps, prompts: 4.0, a_row: 1e-3, running });
+        assert_eq!((f.ram.kept().conversations, f.cache.weighed.inside), (texts, 7));
+        let free = 2u64.saturating_sub(u64::from(texts));
+        assert_eq!(f.cache.floor_lacks(), (7 + free) * STATE, "{texts} texts");
+    }
+}
+
+#[test]
 fn places_inside_a_prompt_that_fitted_beside_the_experts_go_when_the_prompt_takes_the_room() {
     // Experts worth more than any place want all but the room of ten: eight places beyond the
     // floor's two fit beside them. Then the K and V of the prompt take the room of six.

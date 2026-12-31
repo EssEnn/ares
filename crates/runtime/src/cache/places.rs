@@ -265,7 +265,9 @@ impl Cache {
         let Some(books) = self.books.as_ref().filter(|_| self.recurrent) else { return 0 };
         // The tier would give the granted ones at the end of its next step, and a prompt is read in
         // few: the 35B took 100 000 tokens in four, and the last found the first place (#483).
-        let floor = (self.floor_places() + self.weighed.inside).min(self.capacity);
+        // Beside the places of the texts kept: counted against the floor's alone, those took the
+        // granted ones' part, and a second long prompt found its places late again.
+        let floor = self.floor_places().max(self.weighed.places).min(self.capacity);
         let used: Vec<u32> = self.places_in_use().collect();
         let free = (0..floor).filter(|place| !used.contains(place));
         let free: Vec<u32> = free.take((floor as usize).saturating_sub(used.len())).collect();

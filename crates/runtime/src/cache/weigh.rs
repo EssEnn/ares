@@ -100,6 +100,8 @@ pub(super) struct Weighed {
     due: bool,
     /// The places granted for checkpoints inside the prompts that run.
     pub inside: u32,
+    /// Those with the places of the texts kept, or of the floor where these are fewer.
+    pub places: u32,
     /// Neither the pace of prompts nor the drive's was known.
     unpriced: bool,
     at: u64,
@@ -196,6 +198,8 @@ impl Cache {
         // of 281 426 tokens took 7 % longer.
         (now.inside, now.kept.before) =
             self.places_inside(steps, &held, room.saturating_sub(bytes), read, now.kept.before);
+        let texts = u32::try_from(held.places.len()).unwrap_or(u32::MAX);
+        now.places = texts.max(self.floor_places()).saturating_add(now.inside);
         // The texts that ended come first: what they hold beyond the floor is taken.
         now.kept.own = self.own_bytes(&held, now.inside);
         now.unpriced = steps.a_row == 0.0 || books.drive_seconds().is_none();
