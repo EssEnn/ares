@@ -56,6 +56,7 @@ use super::host_heap::{Booking, HeapCap};
 use super::phases::{self, Built, Pipeline, Placed};
 use super::products::{dflash_layouts_line, experts_line, mixer_reads_line, products_line};
 use super::ram::{Budget, Rest};
+use super::split;
 use super::start::Engine;
 use super::{
     LoadError, Loaded, VRAM_HEADROOM, join, log_all_in_vram, log_context, model_error, refuse,
@@ -2880,60 +2881,79 @@ struct SavedSpread {
 }
 
 impl SavedSpread {
-    fn file(dir: &Path, model: &Path) -> PathBuf {
-        let stem = model.file_stem().map_or_else(|| "model".into(), |s| s.to_string_lossy());
-        dir.join(format!("{stem}.split"))
-    }
-
-    fn devices<B: MixtureGpu>(devices: &[B::Device]) -> String {
-        join(devices.iter().map(|d| B::identity(d).0), ", ")
-    }
-
     /// The split kept for `model` on `devices`, if there is one for them.
     fn read<B: MixtureGpu>(dir: &Path, model: &Path, devices: &[B::Device]) -> Option<Self> {
-        let file = Self::file(dir, model);
-        let text = std::fs::read_to_string(&file).ok()?;
-        let value = |key: &str| {
-            text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(' ').map(str::trim))
-        };
-        if devices.len() < 2 || value("devices")? != Self::devices::<B>(devices) {
-            return None;
-        }
-        if value("split") == Some("layers") {
-            return Some(Self { choice: None, file });
-        }
-        let worker_shares = match value("worker_shares") {
-            None | Some("") => Vec::new(),
-            Some(list) => list.split(',').map(|s| s.trim().parse().ok()).collect::<Option<_>>()?,
-        };
-        let choice = TensorChoice {
-            mixer: value("mixer")?.parse().ok()?,
-            core_share: value("core_share")?.parse().ok()?,
-            shared_on_mixer: value("shared_on_mixer")?.parse().ok()?,
-            worker_shares,
-        };
-        (choice.mixer < devices.len() && (0.0..=1.0).contains(&choice.core_share))
-            .then_some(Self { choice: Some(choice), file })
+        let file = split::file(dir, model);
+        let kept = split::Kept::read(&file)?;
+        Self::parse(&kept, devices.len(), &split::names::<B>(devices))
     }
 
-    /// Keeps `choice` (`None`: by layers) for `model` on `devices`; a file that cannot be
-    /// written costs the next load the measurement, which the log says.
+    /// The split `kept` holds for `devices` devices whose names line is `devices_key`.
+    fn parse(kept: &split::Kept, devices: usize, devices_key: &str) -> Option<Self> {
+        let file = kept.file().to_path_buf();
+        if devices < 2 || kept.value("devices")? != devices_key {
+            return None;
+        }
+        if kept.value("split") == Some("layers") {
+            return Some(Self { choice: None, file });
+        }
+        let damaged = |why: &str| {
+            tracing::warn!(
+                "the split kept in {} is damaged ({why}): the load measures it anew",
+                file.display()
+            );
+        };
+        let Some(mixer) = kept.value("mixer").and_then(|value| value.parse().ok()) else {
+            damaged("the mixer is no device number");
+            return None;
+        };
+        let Some(core_share) = kept.value("core_share").and_then(|value| value.parse().ok()) else {
+            damaged("the core share is no number");
+            return None;
+        };
+        let Some(shared_on_mixer) =
+            kept.value("shared_on_mixer").and_then(|value| value.parse().ok())
+        else {
+            damaged("the shared-on-mixer flag is no boolean");
+            return None;
+        };
+        let worker_shares = match kept.value("worker_shares") {
+            None | Some("") => Vec::new(),
+            Some(list) => {
+                match list.split(',').map(|s| s.trim().parse().ok()).collect::<Option<_>>() {
+                    Some(shares) => shares,
+                    None => {
+                        damaged("the worker shares are no numbers");
+                        return None;
+                    }
+                }
+            }
+        };
+        let choice = TensorChoice { mixer, core_share, shared_on_mixer, worker_shares };
+        if !(choice.mixer < devices && (0.0..=1.0).contains(&choice.core_share)) {
+            damaged("the mixer or the core share is outside the devices");
+            return None;
+        }
+        Some(Self { choice: Some(choice), file })
+    }
+
+    /// Keeps `choice` (`None`: by layers) for `model` on `devices`.
     fn write<B: MixtureGpu>(
         dir: &Path,
         model: &Path,
         devices: &[B::Device],
         choice: Option<&TensorChoice>,
     ) {
-        let file = Self::file(dir, model);
+        let file = split::file(dir, model);
         let text = match choice {
-            None => format!("devices {}\nsplit layers\n", Self::devices::<B>(devices)),
+            None => format!("devices {}\nsplit layers\n", split::names::<B>(devices)),
             Some(choice) => {
                 let worker_shares: Vec<String> =
                     choice.worker_shares.iter().map(|s| s.to_string()).collect();
                 format!(
                     "devices {}\nmixer {}\ncore_share {}\nshared_on_mixer {}\nworker_shares \
                      {}\n",
-                    Self::devices::<B>(devices),
+                    split::names::<B>(devices),
                     choice.mixer,
                     choice.core_share,
                     choice.shared_on_mixer,
@@ -2941,15 +2961,7 @@ impl SavedSpread {
                 )
             }
         };
-        if let Err(error) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, text))
-        {
-            tracing::warn!(
-                "the split of the devices could not be kept in {} ({error}): the next load \
-                 measures its own, and the prompt cache's state on SSD of this one is not read \
-                 there unless the measurement is the same",
-                file.display()
-            );
-        }
+        split::write(&file, &text);
     }
 
     fn spread(&self) -> Spread {
@@ -3640,6 +3652,36 @@ mod tests {
         let wish =
             plan::default_wish(config.n_ctx as u32, config.default_context, named_options.parallel);
         assert_eq!(named_plan.near_longest(wish), 131_072);
+    }
+
+    /// #626 round 2: a mixture's split file as 0.1.0 wrote it (the devices' names alone, no
+    /// UUIDs) is still read, both for devices on every layer and for a split by layers.
+    #[test]
+    fn a_mixture_split_file_of_0_1_0_is_read() {
+        let dir = TempDir::new("mixture-split-old");
+        let model = dir.file("model.gguf", b"the name of the file is all the split file goes by");
+        let devices = "RTX 4070, RTX 3060";
+        let file = split::file(dir.path(), &model);
+        std::fs::write(
+            &file,
+            format!(
+                "devices {devices}\nmixer 0\ncore_share 0.5\nshared_on_mixer false\n\
+                 worker_shares 0.25,0.25\n"
+            ),
+        )
+        .unwrap();
+        let kept = split::Kept::read(&file).expect("the file of 0.1.0");
+        let saved = SavedSpread::parse(&kept, 2, devices).expect("a tensor split of 0.1.0 is read");
+        let choice = saved.choice.expect("a tensor split");
+        assert_eq!(choice.mixer, 0);
+        assert_eq!(choice.core_share, 0.5);
+        assert!(!choice.shared_on_mixer);
+        assert_eq!(choice.worker_shares, vec![0.25, 0.25]);
+        std::fs::write(&file, format!("devices {devices}\nsplit layers\n")).unwrap();
+        let kept = split::Kept::read(&file).expect("the file of 0.1.0");
+        let saved =
+            SavedSpread::parse(&kept, 2, devices).expect("a split by layers of 0.1.0 is read");
+        assert!(saved.choice.is_none());
     }
 
     /// A model whose experts are narrower than its width cannot put every device on every layer:
