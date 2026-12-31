@@ -15,6 +15,7 @@
 //! asked without a device. After the load the log states what each part
 //! really took next to the estimate.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -44,6 +45,7 @@ use super::products::{
     dflash_layouts_line, gangs_line, layouts_line, mixer_reads_line, probes_line, products_line,
 };
 use super::ram::{Budget, Rest};
+use super::split;
 use super::start::Engine;
 use super::{
     LoadError, Loaded, VRAM_HEADROOM, join, log_all_in_vram, log_context, model_error, refuse,
@@ -236,7 +238,24 @@ impl Pipeline for DenseLoad<'_> {
             )));
         }
         let known = facts(&held);
-        let (spread, why_shares) = plan.spread(options, site, &known, split)?;
+        let (spread, why_shares, to_keep) = match split {
+            SplitKind::Single => {
+                let (spread, why) = plan.spread(options, site, &known, split)?;
+                (spread, why, None)
+            }
+            _ => {
+                let key = SplitKey::of(
+                    &gguf,
+                    devices.iter().map(split::identity::<D::Gpu>).collect(),
+                    held[0].device.backend(),
+                    options,
+                    plan.wish,
+                    &part_options,
+                    split,
+                );
+                plan.spread_of(options, site, &known, split, &key)?
+            }
+        };
         describe_links(&held)?;
         let placement = plan.estimate.place(&spread, &part_options).map_err(model_error)?;
         if asked.vocabulary.is_some() && placement.draft.is_none() {
@@ -276,6 +295,9 @@ impl Pipeline for DenseLoad<'_> {
         super::log_rope(options, trained, file, scalable, served);
         let longest = context.min(served);
         let pages = plan::pool_pages(context, parallel);
+        if let Some((file, text)) = to_keep {
+            split::write(&file, &text);
+        }
         log_split(&held, split, why_split, &spread, why_shares);
         log_context(
             options,
@@ -945,6 +967,127 @@ impl Planning<'_> {
                 Err(short(site, error))
             }
         }
+    }
+
+    /// The shares of `devices` under `split`: the ones kept in the prompt cache's directory for
+    /// `key`, where there are and fit the memory of this load as it is, else chosen as the load
+    /// chooses them. The last value is the file and text to keep for shares chosen now, where
+    /// the directory is given and the operator named no shares.
+    fn spread_of(
+        &self,
+        options: &LoadOptions,
+        site: &Site,
+        devices: &[DeviceFacts],
+        split: SplitKind,
+        key: &SplitKey,
+    ) -> Result<(Spread, &'static str, ToKeep), LoadError> {
+        if split == SplitKind::Single {
+            let (spread, why) = self.spread(options, site, devices, split)?;
+            return Ok((spread, why, None));
+        }
+        let keep = options.cache.as_deref().filter(|_| {
+            options.shares.is_none() && !matches!(options.attention, AttentionShares::Given(_))
+        });
+        let mut chosen = None;
+        if let Some(dir) = keep
+            && let Some(kept) = KeptSplit::read(dir, &options.model, key, split, devices.len())
+        {
+            match self.fits_kept(devices, &kept.spread) {
+                Ok(fit) => match self.holds_clearly_more(options, site, devices, split, fit) {
+                    None => {
+                        tracing::info!(
+                            "plan: the shares of the split are the ones kept before for the \
+                             prompt cache's state on SSD ({})",
+                            kept.file.display()
+                        );
+                        return Ok((kept.spread, "kept from an earlier load", None));
+                    }
+                    Some((spread, why, fresh)) => {
+                        tracing::info!(
+                            "plan: the shares kept in {} hold {} tokens of context where shares \
+                             chosen now hold {}: the store of the load before cannot be used, \
+                             and the shares are chosen anew",
+                            kept.file.display(),
+                            plan::pool_tokens(fit, self.parallel),
+                            plan::pool_tokens(fresh, self.parallel)
+                        );
+                        chosen = Some((spread, why));
+                    }
+                },
+                Err(why) => tracing::info!(
+                    "plan: the shares kept in {} do not fit the memory of this load as it is \
+                     ({why}): the store of the load before cannot be used, and the shares are \
+                     chosen anew",
+                    kept.file.display()
+                ),
+            }
+        }
+        let (spread, why) = match chosen {
+            Some(chosen) => chosen,
+            None => self.spread(options, site, devices, split)?,
+        };
+        let to_keep = match (keep, KeptSplit::text(key, &spread)) {
+            (Some(dir), Some(text)) => {
+                Some((split::keyed_file(dir, &options.model, &key.text()), text))
+            }
+            _ => None,
+        };
+        Ok((spread, why, to_keep))
+    }
+
+    /// The pages of sequence state `devices` hold with the model spread as `spread`, where that
+    /// is the least context a device is chosen for or more; `Err` says what is short where it
+    /// is not.
+    fn fits_kept(&self, devices: &[DeviceFacts], spread: &Spread) -> Result<u32, String> {
+        let placement = self.estimate.place(spread, self.part).map_err(|e| e.to_string())?;
+        let footprint = self.footprint_of(&placement, devices);
+        let fit = self.pages_that_fit(devices, &footprint);
+        let need = plan::pool_pages(self.smallest, self.parallel);
+        if fit >= need {
+            return Ok(fit);
+        }
+        let short = join(
+            devices.iter().zip(&footprint).filter_map(|(device, f)| {
+                let usable = device.room.saturating_sub(VRAM_HEADROOM);
+                let takes = self.vram_of(f, need, Some(1));
+                (takes > usable).then(|| {
+                    format!(
+                        "device {} takes {} where {} is free",
+                        device.ordinal,
+                        Bytes(takes),
+                        Bytes(usable)
+                    )
+                })
+            }),
+            ", ",
+        );
+        Err(if short.is_empty() {
+            format!("they hold {fit} pages of sequence state where the plan needs {need}")
+        } else {
+            format!("they hold {fit} pages of sequence state where the plan needs {need}: {short}")
+        })
+    }
+
+    /// The shares chosen now with the pages they hold, where the shares kept hold `kept` pages
+    /// and that is clearly less (by more than a sixteenth) than these, and short of the context
+    /// wanted: with no `--context` the plan wants the model's default as far as the devices hold
+    /// it, and shares kept while another program held memory, or beside another model, would
+    /// hold it to less for ever. `None` where the kept shares do as well.
+    fn holds_clearly_more(
+        &self,
+        options: &LoadOptions,
+        site: &Site,
+        devices: &[DeviceFacts],
+        split: SplitKind,
+        kept: u32,
+    ) -> Option<(Spread, &'static str, u32)> {
+        if options.context.is_some() || kept >= plan::pool_pages(self.wish.tokens, self.parallel) {
+            return None;
+        }
+        let (spread, why) = self.spread(options, site, devices, split).ok()?;
+        let placement = self.estimate.place(&spread, self.part).ok()?;
+        let fit = self.pages_that_fit(devices, &self.footprint_of(&placement, devices));
+        (u64::from(kept) * 16 < u64::from(fit) * 15).then_some((spread, why, fit))
     }
 
     /// The context, as asked when `fit` pages hold it, else what fits of the
@@ -1638,6 +1781,193 @@ pub(super) fn outlook(
 pub(super) fn check(gguf: &Gguf, options: &LoadOptions, promised: bool) -> Result<(), LoadError> {
     let config = planned(gguf)?;
     Asked::read(gguf, &config, options, promised)?.part_options(options).map(drop)
+}
+
+/// What the shares of a dense split depend on besides the memory the devices have now: the
+/// model file, the devices in the load's order (name and UUID), the backend, and the options
+/// the shares follow (#626).
+#[derive(Clone, Debug, PartialEq)]
+struct SplitKey {
+    model: String,
+    devices: Vec<String>,
+    backend: String,
+    context: u32,
+    parallel: u32,
+    kv: (CacheFormat, CacheFormat),
+    drafters: String,
+    split: SplitKind,
+}
+
+impl SplitKey {
+    fn of(
+        gguf: &Gguf,
+        devices: Vec<String>,
+        backend: &str,
+        options: &LoadOptions,
+        wish: plan::Wish,
+        part: &Options,
+        split: SplitKind,
+    ) -> Self {
+        Self {
+            model: ares_model::files::fingerprint(gguf),
+            devices,
+            backend: backend.to_owned(),
+            context: options.context.unwrap_or(wish.tokens),
+            parallel: options.parallel.unwrap_or(plan::DEFAULT_PARALLEL),
+            kv: part.kv,
+            drafters: drafter_key(part),
+            split,
+        }
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "model {}\ndevices {}\nbackend {}\ncontext {}\nparallel {}\nkv {} {}\ndrafters \
+             {}\nsplit {}\n",
+            self.model,
+            join(&self.devices, ", "),
+            self.backend,
+            self.context,
+            self.parallel,
+            plan::format_name(self.kv.0),
+            plan::format_name(self.kv.1),
+            self.drafters,
+            self.split.name(),
+        )
+    }
+
+    /// Whether `kept` holds this key: every line of the key is there and equals it. A file of
+    /// another key (or without these lines) is another key, not damaged.
+    fn matches(&self, kept: &split::Kept) -> bool {
+        self.text().lines().all(|line| {
+            let (key, want) = line.split_once(' ').expect("a key line");
+            kept.value(key) == Some(want)
+        })
+    }
+}
+
+/// What the drafters of a load are, for the key of its kept shares: which take part, their
+/// files' fingerprints (the model file's own is its fingerprint), the rows of a draft window
+/// and the draft vocabulary.
+fn drafter_key(part: &Options) -> String {
+    let mut parts = Vec::new();
+    if part.mtp {
+        parts.push("mtp".to_owned());
+    }
+    if let Some(file) = &part.mtp_file {
+        parts.push(format!("mtp-file {}", ares_model::files::fingerprint(file)));
+    }
+    if let Some(drafter) = &part.dflash {
+        parts.push(format!("dflash {}", ares_model::files::fingerprint(&drafter.gguf)));
+    }
+    if part.window_rows > 0 {
+        parts.push(format!("window-rows {}", part.window_rows));
+    }
+    if let Some(list) = &part.draft_vocabulary {
+        parts.push(format!("vocabulary {} tokens", list.len()));
+    }
+    if parts.is_empty() { "none".to_owned() } else { parts.join("; ") }
+}
+
+/// The file and text to write for the shares a load chose now.
+type ToKeep = Option<(PathBuf, String)>;
+
+/// A dense split kept in `<model>-<hash>.split` in the prompt cache's directory: for which key
+/// and the shares it holds.
+struct KeptSplit {
+    file: PathBuf,
+    spread: Spread,
+}
+
+impl KeptSplit {
+    /// Reads the split kept in `dir` for `key` and `devices` of `split`, if there is one. A key
+    /// that matches no file is simply none kept; a damaged file is ignored with a warning;
+    /// neither is an error.
+    fn read(
+        dir: &Path,
+        model: &Path,
+        key: &SplitKey,
+        split: SplitKind,
+        devices: usize,
+    ) -> Option<Self> {
+        let file = split::keyed_file(dir, model, &key.text());
+        let kept = split::Kept::read(&file)?;
+        if !key.matches(&kept) {
+            return None;
+        }
+        match Self::parse(&kept, split, devices) {
+            Ok(spread) => Some(Self { file: kept.file().to_path_buf(), spread }),
+            Err(why) => {
+                tracing::warn!(
+                    "the split kept in {} is damaged ({why}): the shares are chosen anew",
+                    kept.file().display()
+                );
+                None
+            }
+        }
+    }
+
+    fn parse(kept: &split::Kept, split: SplitKind, devices: usize) -> Result<Spread, String> {
+        let shares = kept.value("shares").ok_or("no shares line")?;
+        let shares = shares_of(shares, devices)?;
+        match split {
+            SplitKind::Tensor => match kept.value("attention") {
+                Some(attention) => {
+                    Ok(Spread::TensorWithAttention(shares, shares_of(attention, devices)?))
+                }
+                None => Ok(Spread::Tensor(shares)),
+            },
+            SplitKind::Layer => {
+                if kept.value("attention").is_some() {
+                    return Err("a split by layers has no shares of the attention heads".into());
+                }
+                Ok(Spread::Layer(shares))
+            }
+            SplitKind::Single => Err("one device has no shares".into()),
+        }
+    }
+
+    /// The file's text for `spread` under `key`, or `None` where there are no shares to keep.
+    fn text(key: &SplitKey, spread: &Spread) -> Option<String> {
+        let mut text = key.text();
+        match spread {
+            Spread::Tensor(shares) => {
+                text += &format!("shares {}\n", shares_text_of(shares));
+            }
+            Spread::TensorWithAttention(shares, attention) => {
+                text += &format!(
+                    "shares {}\nattention {}\n",
+                    shares_text_of(shares),
+                    shares_text_of(attention)
+                );
+            }
+            Spread::Layer(shares) => {
+                text += &format!("shares {}\n", shares_text_of(shares));
+            }
+            Spread::Single | Spread::TensorByHalf(..) => return None,
+        }
+        Some(text)
+    }
+}
+
+/// The shares of a line of a kept split, as written.
+fn shares_text_of(shares: &[f64]) -> String {
+    join(shares.iter(), ", ")
+}
+
+/// The shares of a line of a kept split, checked for `devices` devices.
+fn shares_of(text: &str, devices: usize) -> Result<Vec<f64>, String> {
+    let shares: Vec<f64> = text
+        .split(',')
+        .map(|s| s.trim().parse::<f64>().map_err(|_| format!("'{s}' is no share")))
+        .collect::<Result<_, _>>()?;
+    if shares.len() != devices {
+        return Err(format!("{} shares for {devices} devices", shares.len()));
+    }
+    if shares.iter().any(|s| !s.is_finite() || *s < 0.0) || shares.iter().sum::<f64>() <= 0.0 {
+        return Err("the shares are not usable".into());
+    }
+    Ok(shares)
 }
 
 /// The plan's line of the split and its shares.
@@ -3156,5 +3486,393 @@ mod tests {
         assert!(others_note(&held(1 << 30, 0)).contains("held elsewhere"));
         assert_eq!(others_note(&held((1 << 30) - 1, (1 << 30) - 1)), "");
         assert_eq!(others_note(&device(None)), "");
+    }
+
+    fn site() -> Site {
+        Site { beside: false, ram: None, named_ram: None, ram_is_rest: false, shared: None }
+    }
+
+    fn dense_planning<'a>(
+        gguf: &'a Gguf,
+        part: &'a Options,
+        options: &LoadOptions,
+    ) -> Planning<'a> {
+        let config = planned(gguf).unwrap();
+        let parallel = options.parallel.unwrap_or(plan::DEFAULT_PARALLEL);
+        let wish =
+            plan::default_wish(config.n_ctx as u32, config.default_context, options.parallel);
+        Planning {
+            tensor_split: true,
+            estimate: Estimate::for_options(gguf, part).unwrap(),
+            part,
+            parallel,
+            smallest: plan::smallest_context(options, wish),
+            wish,
+            kv_in_ram: plan::AttentionKind::of(gguf).kv_in_ram(),
+            tower_ram: 0,
+            tower: None,
+            heap: None,
+        }
+    }
+
+    fn kept_case(
+        tag: &str,
+    ) -> (
+        ares_testing::temp::TempDir,
+        PathBuf,
+        Gguf,
+        LoadOptions,
+        Options,
+        SplitKey,
+        Vec<DeviceFacts>,
+    ) {
+        kept_case_asking(tag, Some(1024))
+    }
+
+    /// [`kept_case`] with `context` as the `--context` of the load.
+    fn kept_case_asking(
+        tag: &str,
+        context: Option<u32>,
+    ) -> (
+        ares_testing::temp::TempDir,
+        PathBuf,
+        Gguf,
+        LoadOptions,
+        Options,
+        SplitKey,
+        Vec<DeviceFacts>,
+    ) {
+        use ares_model::qwen35::synthetic::{Shape as Made, Synthetic};
+        let dir = ares_testing::temp::TempDir::new(tag);
+        let model = dir.file("model.gguf", &Synthetic::new(Made::served()).bytes());
+        let gguf = Gguf::open(&model).unwrap();
+        let options = LoadOptions {
+            context,
+            parallel: Some(2),
+            cache: Some(dir.path().to_path_buf()),
+            ..LoadOptions::new(&model)
+        };
+        let config = planned(&gguf).unwrap();
+        let asked = Asked::read(&gguf, &config, &options, false).unwrap();
+        let part = asked.part_options(&options).unwrap();
+        let wish =
+            plan::default_wish(config.n_ctx as u32, config.default_context, options.parallel);
+        let key = SplitKey::of(
+            &gguf,
+            vec!["card A 00112233".to_owned(), "card B 44556677".to_owned()],
+            "CUDA",
+            &options,
+            wish,
+            &part,
+            SplitKind::Tensor,
+        );
+        let wide = vec![
+            DeviceFacts {
+                ordinal: 0,
+                bandwidth: 4.0,
+                rate_measured: true,
+                room: 64 << 30,
+                ..device(None)
+            },
+            DeviceFacts {
+                ordinal: 1,
+                bandwidth: 1.0,
+                rate_measured: true,
+                room: 64 << 30,
+                ..device(None)
+            },
+        ];
+        (dir, model, gguf, options, part, key, wide)
+    }
+
+    /// #626: the shares kept from an earlier load are taken again although the copy rate
+    /// measured at this load differs; the plan's line says they are kept, not measured.
+    #[test]
+    fn a_kept_split_is_taken_although_the_measured_rate_differs() {
+        let (_dir, _model, gguf, options, part, key, wide) = kept_case("dense-kept-rate");
+        let plan = dense_planning(&gguf, &part, &options);
+        let site = site();
+        let (first, why, pending) =
+            plan.spread_of(&options, &site, &wide, SplitKind::Tensor, &key).unwrap();
+        assert_eq!(why, "by the copy rate measured at load");
+        let (file, text) = pending.expect("the split is kept");
+        split::write(&file, &text);
+        let equal = vec![
+            DeviceFacts { ordinal: 0, bandwidth: 1.0, ..wide[0].clone() },
+            DeviceFacts { ordinal: 1, bandwidth: 1.0, ..wide[1].clone() },
+        ];
+        let measured = plan.spread(&options, &site, &equal, SplitKind::Tensor).unwrap().0;
+        assert_ne!(first, measured, "the measured rate would choose other shares");
+        let (again, why, pending) =
+            plan.spread_of(&options, &site, &equal, SplitKind::Tensor, &key).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(why, "kept from an earlier load");
+        assert!(pending.is_none(), "the kept split is not written again");
+    }
+
+    /// #626: each part of the key changed measures the shares anew and writes them.
+    #[test]
+    fn a_changed_key_measures_the_shares_anew() {
+        let (dir, model, gguf, options, part, key, wide) = kept_case("dense-kept-key");
+        let plan = dense_planning(&gguf, &part, &options);
+        let site = site();
+        let saved = Spread::Tensor(vec![0.8, 0.2]);
+        let saved_file = split::keyed_file(dir.path(), &model, &key.text());
+        split::write(&saved_file, &KeptSplit::text(&key, &saved).unwrap());
+        let equal = vec![
+            DeviceFacts { ordinal: 0, bandwidth: 1.0, ..wide[0].clone() },
+            DeviceFacts { ordinal: 1, bandwidth: 1.0, ..wide[1].clone() },
+        ];
+        let same = SplitKey::of(
+            &gguf,
+            key.devices.clone(),
+            "CUDA",
+            &options,
+            plan.wish,
+            &part,
+            SplitKind::Tensor,
+        );
+        assert_eq!(same, key);
+        let other_context = LoadOptions { context: Some(2048), ..options.clone() };
+        assert_ne!(
+            SplitKey::of(
+                &gguf,
+                key.devices.clone(),
+                "CUDA",
+                &other_context,
+                plan.wish,
+                &part,
+                SplitKind::Tensor,
+            ),
+            key
+        );
+        let other_kv = Options { kv: (CacheFormat::F16, CacheFormat::F16), ..part.clone() };
+        assert_ne!(
+            SplitKey::of(
+                &gguf,
+                key.devices.clone(),
+                "CUDA",
+                &options,
+                plan.wish,
+                &other_kv,
+                SplitKind::Tensor,
+            ),
+            key
+        );
+        let other_drafters = Options { mtp: !part.mtp, window_rows: 4, ..part.clone() };
+        assert_ne!(
+            SplitKey::of(
+                &gguf,
+                key.devices.clone(),
+                "CUDA",
+                &options,
+                plan.wish,
+                &other_drafters,
+                SplitKind::Tensor,
+            ),
+            key
+        );
+        let changed = |f: fn(&mut SplitKey)| -> SplitKey {
+            let mut changed = key.clone();
+            f(&mut changed);
+            changed
+        };
+        let variants = [
+            ("model", changed(|k| k.model = "another model".into())),
+            ("devices", changed(|k| k.devices[0] = "card C 88990011".into())),
+            ("backend", changed(|k| k.backend = "Vulkan".into())),
+            ("context", changed(|k| k.context += 1)),
+            ("parallel", changed(|k| k.parallel += 1)),
+            ("kv", changed(|k| k.kv = (CacheFormat::F16, CacheFormat::F16))),
+            ("drafters", changed(|k| k.drafters = "mtp".into())),
+            ("split", changed(|k| k.split = SplitKind::Layer)),
+        ];
+        for (what, variant) in variants {
+            let (spread, why, pending) =
+                plan.spread_of(&options, &site, &equal, variant.split, &variant).unwrap();
+            assert_ne!(why, "kept from an earlier load", "{what}: {why}");
+            assert_ne!(spread, saved, "{what}: the shares were measured anew");
+            let (file, text) = pending.unwrap_or_else(|| panic!("{what}: the new shares are kept"));
+            assert_eq!(file, split::keyed_file(dir.path(), &model, &variant.text()), "{what}");
+            assert!(text.starts_with(&variant.text()), "{what}: {text}");
+        }
+        assert!(saved_file.exists());
+    }
+
+    /// #626 round 2: two set-ups of one model file in one cache folder keep their shares in
+    /// files of their own and each load takes its own, in turn.
+    #[test]
+    fn two_keys_in_one_folder_each_take_their_own() {
+        let (dir, model, gguf, options, part, key_a, wide) = kept_case("dense-kept-two-keys");
+        let plan = dense_planning(&gguf, &part, &options);
+        let site = site();
+        let key_b = SplitKey { context: key_a.context + 4096, ..key_a.clone() };
+        let file_a = split::keyed_file(dir.path(), &model, &key_a.text());
+        let file_b = split::keyed_file(dir.path(), &model, &key_b.text());
+        assert_ne!(file_a, file_b);
+        let name = file_a.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("model-") && name.ends_with(".split"), "{name}");
+        assert_eq!(name.len(), "model-".len() + 12 + ".split".len(), "{name}");
+        let rate_a = vec![
+            DeviceFacts { ordinal: 0, bandwidth: 4.0, ..wide[0].clone() },
+            DeviceFacts { ordinal: 1, bandwidth: 1.0, ..wide[1].clone() },
+        ];
+        let rate_b = vec![
+            DeviceFacts { ordinal: 0, bandwidth: 1.0, ..wide[0].clone() },
+            DeviceFacts { ordinal: 1, bandwidth: 4.0, ..wide[1].clone() },
+        ];
+        let (spread_a, why_a, pending_a) =
+            plan.spread_of(&options, &site, &rate_a, SplitKind::Tensor, &key_a).unwrap();
+        assert_eq!(why_a, "by the copy rate measured at load");
+        let (kept_a, text_a) = pending_a.expect("key A keeps its shares");
+        assert_eq!(kept_a, file_a);
+        split::write(&kept_a, &text_a);
+        let (spread_b, _, pending_b) =
+            plan.spread_of(&options, &site, &rate_b, SplitKind::Tensor, &key_b).unwrap();
+        let (kept_b, text_b) = pending_b.expect("key B keeps its shares");
+        assert_eq!(kept_b, file_b);
+        split::write(&kept_b, &text_b);
+        assert_ne!(spread_a, spread_b);
+        let equal = vec![
+            DeviceFacts { ordinal: 0, bandwidth: 1.0, ..wide[0].clone() },
+            DeviceFacts { ordinal: 1, bandwidth: 1.0, ..wide[1].clone() },
+        ];
+        for _ in 0..2 {
+            let (got_a, why_a, pending_a) =
+                plan.spread_of(&options, &site, &equal, SplitKind::Tensor, &key_a).unwrap();
+            assert_eq!(got_a, spread_a);
+            assert_eq!(why_a, "kept from an earlier load");
+            assert!(pending_a.is_none());
+            let (got_b, why_b, pending_b) =
+                plan.spread_of(&options, &site, &equal, SplitKind::Tensor, &key_b).unwrap();
+            assert_eq!(got_b, spread_b);
+            assert_eq!(why_b, "kept from an earlier load");
+            assert!(pending_b.is_none());
+        }
+        assert!(file_a.exists() && file_b.exists());
+    }
+
+    /// #626: kept shares that no longer fit the devices' memory as it is are not taken; the
+    /// load chooses shares as it does without a kept split, and keeps them for the next load.
+    #[test]
+    fn kept_shares_that_no_longer_fit_are_measured_anew() {
+        let (dir, model, gguf, options, part, key, wide) = kept_case("dense-kept-fit");
+        let plan = dense_planning(&gguf, &part, &options);
+        let site = site();
+        let saved = Spread::Tensor(vec![0.5, 0.5]);
+        let placement = plan.estimate.place(&saved, &part).unwrap();
+        let footprint = plan.footprint_of(&placement, &wide);
+        let need = plan::pool_pages(plan.smallest, plan.parallel);
+        assert!(need > 1);
+        let tight = vec![
+            wide[0].clone(),
+            DeviceFacts {
+                ordinal: 1,
+                room: VRAM_HEADROOM
+                    + footprint[1].fixed(plan.parallel)
+                    + footprint[1].per_page * u64::from(need - 1),
+                ..wide[1].clone()
+            },
+        ];
+        let file = split::keyed_file(dir.path(), &model, &key.text());
+        split::write(&file, &KeptSplit::text(&key, &saved).unwrap());
+        let (spread, why, pending) =
+            plan.spread_of(&options, &site, &tight, SplitKind::Tensor, &key).unwrap();
+        assert_ne!(why, "kept from an earlier load");
+        assert_ne!(spread, saved);
+        let (kept_file, text) = pending.expect("the new shares are kept");
+        split::write(&kept_file, &text);
+        let (again, why, pending) =
+            plan.spread_of(&options, &site, &tight, SplitKind::Tensor, &key).unwrap();
+        assert_eq!(again, spread);
+        assert_eq!(why, "kept from an earlier load");
+        assert!(pending.is_none());
+    }
+
+    /// #626: a damaged kept split is ignored and the shares are measured anew, never an error.
+    #[test]
+    fn a_damaged_kept_split_is_ignored() {
+        let (dir, model, gguf, options, part, key, wide) = kept_case("dense-kept-damaged");
+        let plan = dense_planning(&gguf, &part, &options);
+        let site = site();
+        let file = split::keyed_file(dir.path(), &model, &key.text());
+        let (expected, why) = plan.spread(&options, &site, &wide, SplitKind::Tensor).unwrap();
+        for text in [
+            "not a line of pairs\n".to_owned(),
+            format!("{}shares nope\n", key.text()),
+            format!("{}shares 0.5\n", key.text()),
+            format!("{}shares 0.5,0.5\nattention nope\n", key.text()),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            let (spread, measured, pending) =
+                plan.spread_of(&options, &site, &wide, SplitKind::Tensor, &key).unwrap();
+            assert_eq!(measured, why, "the shares are measured anew");
+            assert_eq!(spread, expected);
+            assert!(pending.is_some(), "the new shares are kept over the damaged file");
+        }
+    }
+
+    /// #626: with no `--context`, kept shares that fit the least context but hold clearly less
+    /// of the context wanted than shares chosen now are not taken (they were chosen while
+    /// another program held memory, or beside another model); kept shares that hold the context
+    /// wanted, or about as much as shares chosen now (those chosen before), are.
+    #[test]
+    fn kept_shares_that_hold_clearly_less_context_are_measured_anew() {
+        let (dir, model, gguf, options, part, key, wide) =
+            kept_case_asking("dense-kept-less", None);
+        let plan = dense_planning(&gguf, &part, &options);
+        let site = site();
+        let wished = plan::pool_pages(plan.wish.tokens, plan.parallel);
+        let need = plan::pool_pages(plan.smallest, plan.parallel);
+        // Shares kept where the second device had little room: most of the attention heads
+        // (and so of K and V) on the first.
+        let saved = Spread::TensorWithAttention(vec![0.5, 0.5], vec![0.9, 0.1]);
+        let placement = plan.estimate.place(&saved, &part).unwrap();
+        let footprint = plan.footprint_of(&placement, &wide);
+        let rooms = |pages: u32| {
+            let room = |i: usize| {
+                VRAM_HEADROOM
+                    + footprint[i].fixed(plan.parallel)
+                    + footprint[i].per_page * u64::from(pages)
+            };
+            vec![
+                DeviceFacts { room: room(0), ..wide[0].clone() },
+                DeviceFacts { room: 64 << 30, ..wide[1].clone() },
+            ]
+        };
+        let file = split::keyed_file(dir.path(), &model, &key.text());
+        let tight = rooms(wished / 2);
+        let held = |devices: &[DeviceFacts], spread: &Spread| {
+            let placement = plan.estimate.place(spread, &part).unwrap();
+            plan.pages_that_fit(devices, &plan.footprint_of(&placement, devices))
+        };
+        let kept_fit = held(&tight, &saved);
+        let (fresh, _) = plan.spread(&options, &site, &tight, SplitKind::Tensor).unwrap();
+        let fresh_fit = held(&tight, &fresh);
+        assert!(need < kept_fit && kept_fit < wished, "{need} {kept_fit} {wished}");
+        assert!(
+            kept_fit * 16 < fresh_fit * 15,
+            "kept {kept_fit}, fresh {fresh_fit}, wished {wished}"
+        );
+        split::write(&file, &KeptSplit::text(&key, &saved).unwrap());
+        let (spread, why, pending) =
+            plan.spread_of(&options, &site, &tight, SplitKind::Tensor, &key).unwrap();
+        assert_ne!(why, "kept from an earlier load", "{spread:?}");
+        assert_eq!(spread, fresh);
+        let (kept_file, text) = pending.expect("the new shares are kept over the old");
+        assert_eq!(kept_file, file);
+        split::write(&kept_file, &text);
+        // The new shares are taken the next time.
+        let (again, why, pending) =
+            plan.spread_of(&options, &site, &tight, SplitKind::Tensor, &key).unwrap();
+        assert_eq!((again, why), (fresh, "kept from an earlier load"));
+        assert!(pending.is_none());
+        // Kept shares are taken where they hold the context wanted.
+        split::write(&file, &KeptSplit::text(&key, &saved).unwrap());
+        let roomy = rooms(wished * 2);
+        let (spread, why, pending) =
+            plan.spread_of(&options, &site, &roomy, SplitKind::Tensor, &key).unwrap();
+        assert_eq!((spread, why), (saved.clone(), "kept from an earlier load"));
+        assert!(pending.is_none());
     }
 }
