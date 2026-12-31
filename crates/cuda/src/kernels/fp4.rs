@@ -21,7 +21,7 @@ static IMAGE: Image = image!("fp4");
 static FP8: Image = image!("fp8");
 
 /// Which product the prototype runs, `ARES_FP8`: `1` or `2` terms of FP8, `int8`; else none.
-fn fp8_mode() -> Option<u32> {
+pub(crate) fn fp8_mode() -> Option<u32> {
     match std::env::var("ARES_FP8").ok()?.as_str() {
         "int8" => Some(0),
         "1" => Some(1),

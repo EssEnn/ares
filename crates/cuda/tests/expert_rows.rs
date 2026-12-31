@@ -1165,3 +1165,33 @@ fn experts_on_real_tensors() {
         }
     }
 }
+
+/// The prototype of #444 (`kernels/expertrows_b.cu`): with `ARES_FP8=int8` or `1`, the output of
+/// Mistral's widths with products of bytes against the exact one, on every tile. The bound only
+/// tells a fault from the rounding of the rows and the hidden values to bytes.
+#[test]
+fn experts_of_mistrals_widths_with_products_of_bytes() {
+    let Some(gpus) = gpus() else { return };
+    if !matches!(std::env::var("ARES_FP8").as_deref(), Ok("int8" | "1")) {
+        eprintln!("skipped: set ARES_FP8=int8 or 1");
+        return;
+    }
+    let name = "Mistral's widths".into();
+    let layer = layer_of(name, mistral_shape(), 911, &mut random_blocks_of_one_size);
+    let mut rng = Rng(0x4d69_7374_7261_6c00);
+    for (n_rows, tile, pattern) in wide_steps() {
+        let x = activations(&mut rng, n_rows, layer.shape.n_embd);
+        let picks = picks(&pattern, &layer.shape, n_rows, &mut rng);
+        let exact = exact(&layer, &x, &picks, n_rows, &|_| true);
+        for device in gpus {
+            let run = run(device, &layer, &x, &picks, n_rows, tile, &|_| true);
+            let out =
+                relative_rms(run.out.iter().zip(&exact.out).map(|(g, e)| (f64::from(*g), *e)));
+            eprintln!(
+                "BYTES {}: {n_rows} rows, tile {tile}: output {out:.2e} rms",
+                device.info().name
+            );
+            assert!(out <= 0.1, "output off by {out}");
+        }
+    }
+}

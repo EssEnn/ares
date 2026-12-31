@@ -52,7 +52,7 @@ use crate::device::Device;
 use crate::error::{Error, Result, check_align, invalid};
 use crate::kernels::types::{self, TYPES, TypeInfo};
 use crate::kernels::{MAX_BATCH, MMVQ_ROWS_PER_BLOCK, MMVQ_THREADS};
-use crate::memory::{DevicePtr, ExpertTable};
+use crate::memory::{DeviceBuffer, DevicePtr, ExpertTable};
 use crate::module::{Args, Function, Image, Module, image};
 use crate::stream::Stream;
 
@@ -1551,6 +1551,60 @@ static ROWS_IMAGES: [Image; 5] = [
     image!("expertrows_f"),
 ];
 
+/// The prototype of #444: MXFP4 experts with products of bytes (`kernels/expertrows_b.cu`).
+static BYTE_ROWS: Image = image!("expertrows_b");
+
+/// The room of the rows as bytes: 8192 rows of 960 values and their scales.
+const BYTE_ROOM: u64 = 8 << 20;
+
+/// The prototype's kernels, taken in place of the MXFP4 ones with `ARES_FP8=int8` or `1`.
+#[derive(Debug, Clone)]
+struct ByteRows {
+    quantize: Function,
+    gate_up: [Function; 4],
+    down: [Function; 4],
+    /// The rows of the call as bytes, made of its f16 rows anew by each call.
+    rows: Arc<DeviceBuffer>,
+}
+
+impl ByteRows {
+    fn load(device: &Device) -> Result<Option<Self>> {
+        let Some(mode @ (0 | 1)) = crate::kernels::fp4::fp8_mode() else {
+            return Ok(None);
+        };
+        let module = Module::built(device, &BYTE_ROWS)?;
+        let tiles = |name: &str, shared: &dyn Fn(u64) -> u64| -> Result<[Function; 4]> {
+            let mut functions = Vec::new();
+            for (tile, suffix) in ROWS_TILES.into_iter().zip(ROWS_SUFFIXES) {
+                let function = module.function(&format!("ares_er_b_{name}_{mode}_{suffix}"))?;
+                function.allow_dynamic_shared(shared(tile.into()) as u32)?;
+                functions.push(function);
+            }
+            <[Function; 4]>::try_from(functions)
+                .map_err(|_| invalid("many-row experts", "a kernel per tile".into()))
+        };
+        Ok(Some(Self {
+            quantize: module.function(&format!("ares_er_b_quantize_{mode}"))?,
+            gate_up: tiles("gate_up", &Self::gate_up_shared)?,
+            down: tiles("down", &Self::down_shared)?,
+            rows: Arc::new(DeviceBuffer::new(device, BYTE_ROOM)?),
+        }))
+    }
+
+    fn reads(shape: &ExpertShape) -> bool {
+        shape.gate_ty == GgmlType::MXFP4 && shape.down_ty == GgmlType::MXFP4
+    }
+
+    /// Table, three stages of codes and scales, and the rows and largest values of the item.
+    fn gate_up_shared(tile: u64) -> u64 {
+        256 + tile * (3 * 132 + 4 + 16)
+    }
+
+    fn down_shared(tile: u64) -> u64 {
+        256 + tile * (4 * 64 + 8)
+    }
+}
+
 /// The sizes of an item that the many-row kernels exist for: the plan cuts an
 /// expert's run of pairs into items of at most this many, and a kernel built for a
 /// tile holds that many rows of activations in shared memory. Smaller tiles waste
@@ -1919,6 +1973,7 @@ pub struct ExpertRowKernels {
     amd: bool,
     sum_add: Function,
     sum_fold: Function,
+    byte_rows: Option<ByteRows>,
 }
 
 impl ExpertRowKernels {
@@ -2000,6 +2055,7 @@ impl ExpertRowKernels {
             amd,
             sum_add: module.function("ares_er_sum_add")?,
             sum_fold: module.function("ares_er_sum_fold")?,
+            byte_rows: ByteRows::load(device)?,
         })
     }
 
@@ -2159,6 +2215,35 @@ impl ExpertRowKernels {
             .u32(act_form)
             .f32(clamp);
         let grid = [layout.max_items(), shape.pair_rows() / ROWS_WEIGHT_ROWS, 1];
+        if let Some(bytes) = self.byte_rows.as_ref().filter(|_| ByteRows::reads(shape)) {
+            let pitch = shape.n_embd + (shape.n_embd / 32).next_multiple_of(64);
+            if u64::from(pitch) * u64::from(n_rows) > BYTE_ROOM {
+                return Err(invalid("many-row experts", format!("{n_rows} rows as bytes")));
+            }
+            let rows = bytes.rows.ptr();
+            let blocks = (shape.n_embd / 128 * n_rows).div_ceil(8);
+            let quantize = Args::new().ptr(act).ptr(rows).u32(shape.n_embd).u32(n_rows);
+            let args = Args::new()
+                .ptr(addresses.at)
+                .u32(up_offset)
+                .ptr(plan)
+                .ptr(rows)
+                .ptr(act.offset(shape.rows_activation_scales_offset(n_rows)))
+                .ptr(hidden)
+                .ptr(hidden.offset(shape.rows_hidden_scales_offset(n_rows)))
+                .u32(shape.n_embd)
+                .u32(shape.n_ff)
+                .u32(shape.n_experts)
+                .u32(pairs)
+                .u32(act_form)
+                .f32(clamp);
+            let shared = ByteRows::gate_up_shared(tile.into()) as u32;
+            // SAFETY: the argument lists match the ares_er_b_* kernels; the rows fit their room.
+            return unsafe {
+                bytes.quantize.launch(stream, [blocks, 1, 1], [256, 1, 1], 0, quantize)?;
+                bytes.gate_up[index].launch(stream, grid, [ROWS_THREADS, 1, 1], shared, args)
+            };
+        }
         let shared = rows_gate_up_shared(*table, tile, self.amd) as u32;
         // SAFETY: the argument list matches the ares_er_gate_up_* kernels; the ranges
         // are the caller's guarantee.
@@ -2220,6 +2305,25 @@ impl ExpertRowKernels {
             .u32(1)
             .ptr(addresses.factors);
         let grid = [layout.max_items(), shape.n_embd / ROWS_WEIGHT_ROWS, 1];
+        if let Some(bytes) = self.byte_rows.as_ref().filter(|_| ByteRows::reads(shape)) {
+            let args = Args::new()
+                .ptr(addresses.at)
+                .u32(down_offset)
+                .ptr(plan)
+                .ptr(hidden)
+                .ptr(hidden.offset(shape.rows_hidden_scales_offset(n_rows)))
+                .ptr(act.offset(shape.rows_activation_scales_offset(n_rows)))
+                .ptr(sum)
+                .u32(shape.n_ff)
+                .u32(shape.n_embd)
+                .u32(shape.n_experts)
+                .u32(pairs);
+            let shared = ByteRows::down_shared(tile.into()) as u32;
+            // SAFETY: the argument list matches the ares_er_b_down_* kernels.
+            return unsafe {
+                bytes.down[index].launch(stream, grid, [ROWS_THREADS, 1, 1], shared, args)
+            };
+        }
         let Some((table, kernels)) = types::index(shape.down_ty).map(|i| &self.down[i]) else {
             return Err(invalid("expert shape", "no many-row kernel for the types".into()));
         };

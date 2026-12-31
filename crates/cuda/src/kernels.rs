@@ -16,7 +16,7 @@ use crate::module::{Args, Function, Image, Module, image};
 use crate::stream::{Event, Stream};
 use types::TYPES;
 
-mod fp4;
+pub(crate) mod fp4;
 mod gang;
 mod layout;
 mod paths;

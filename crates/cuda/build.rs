@@ -118,6 +118,7 @@ const MODULES: &[&str] = &[
     "dflash",
     "lora",
     "fp8",
+    "expertrows_b",
     FP4,
 ];
 
@@ -197,6 +198,8 @@ fn main() {
             let codes: Vec<String> = match *module {
                 FP4 => vec![FP4_CODE.to_owned()],
                 "fp8" => vec!["89".to_owned()],
+                // The prototype of byte products (#444): no paths for Turing.
+                "expertrows_b" => archs.iter().filter(|a| **a >= 80).map(u32::to_string).collect(),
                 _ => archs.iter().map(u32::to_string).collect(),
             };
             for code in codes {
