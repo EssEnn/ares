@@ -240,19 +240,51 @@ observed). That gives the chance of a draft the drafter has just made.
 A chain is made link by link, so the rule applies where it is made. One more link is made when it
 raises the step's rate, the number windows are chosen by:
 
-`reach * mean >= rate * ms`
+`mean of max(0, reach * chance - rate * row) >= rate * link`
 
 | Term | Meaning |
 | --- | --- |
 | `reach` | the product of the chances of the drafts made so far |
-| `mean` | the chance of a draft whose probability is not known yet (the average over verified drafts) |
+| `mean`, `chance` | over the drafts of late, by the probability the drafter gave them: that of the next is not known yet. How often a draft is how sure is counted over all drafts made, with one decay (about the last 1000), how often it is then right over those verified |
 | `rate` | the tokens per millisecond the step was chosen for |
-| `ms` | what the curve says the link takes |
+| `row` | what the row of the next draft costs the verifying step, with the cells it reads, by the table of prices: the cheapest average over it and the rows that can follow it in the window. Once the link is made its chance is known, and only a draft worth its row is verified |
+| `link` | what the curve says the link takes, divided by the chains of the step that go on to it, which make it together: this one, and of the others as many as got over the bar of the round before |
+
+Where a row costs nothing this is `reach * mean >= rate * link`, the rule until 2026-12-30. A model whose
+rows miss experts pays for each.
+
+**The bar of a sequence.** The bar and the worth of a probability are those of all texts together, but a
+draft the drafter gives 0.6 is right more often in a call of a tool, which it knows by heart, than in prose.
+So the bars a window gets are divided by how many times as often as the drafter's its own drafts were
+accepted, once for each draft up to the link's (`Drafting::bars_for`): a sequence the drafter fares well with
+goes on at a lower reach, one it fares badly with ends sooner. With one bar for all the 27B wrote its calls of
+tools 8 % slower than before there was a price of the row. A new sequence has everybody's bars.
+
+**Why an average, and why shared.** A step can cost 15 ms more from one row on, where a launch of the
+weights ends, and the rows behind it next to nothing. Four sequences reach such an edge, and a bar that
+charged it to the one row at it, and the whole link to every chain, ended chains that paid: the 27B on two cards
+wrote 9 % slower with four agents (2026-12-30, before a merge). The two forms were chosen in a simulation of the
+policy with one to eight sequences on the prices of three models.
+
+The rows of a drafter that makes all of its drafts in one pass (DFlash2) are no price of a link: it ends
+no chain, and the choice of its window pays for its rows.
+
+**The first link** is asked for by the same rule (`Drafting::ask_for_first_link`). The windows are
+chosen at a drafter's average, as if each of its drafts were verified. On a model whose rows are dear that
+is near break-even for a drafter that is right half of the time: after a text it guessed badly it was
+no longer asked, so it showed nothing better, and Mistral 5 Nano's block could hardly draft for more than a
+thousand tokens. But a chain asked for costs its link, and only a sure draft its row. So where no window
+pays, the chain is made all the same if its first link's bar is under 1, and the round then
+verifies what it is sure of. The bar speaks for all sequences together. One whose own first drafts were not
+right often enough to pay for a row is not asked: a text the drafter is sure of and wrong about costs
+that text its drafts, and no other. And only a sequence that drafts by itself is asked for so: beside
+others a round is shared, and what it takes longer a prompt that waits has less.
 
 The conductor writes the table of chances and, for every draft row, the reach its link needs
-(`ares_sched::need`) into the step record ("draft bars"). The drafter multiplies the chances of its
+(`ares_sched::Confidence::need`) into the step record ("draft bars"). The drafter multiplies the chances of its
 picks and ends the chain at the first link whose bar the reach misses. There is no threshold of its
-own: a link that costs nothing is always made, one that costs more than a token never.
+own: where neither the link nor its row costs anything it is always made, and one that costs more than a
+token never.
 
 A link not made comes back as no draft (`u32::MAX`). The choice of a window's drafter knows it: a
 chain is priced by the links expected to be made (the share of drafts that leave a chain above each
@@ -527,9 +559,10 @@ in segment order, whichever drafter made them. Statistics count drafts by source
 `src/models/dflash.cpp` and `common/speculative.cpp`): five layers of the model's width, with no
 embedding table and no head (those are the model's).
 
-- For every computed token the model hands over its residual stream before the target layers (the
-  *taps*). The drafter fuses them (`fc`, a norm) and stores every layer's key and value of the
-  result at the token's position.
+- For every computed token the model hands over its tap before the target layers (the *taps*):
+  the residual stream (`layer_input`), or what the layer's first half reads, the mixed streams
+  (`attn_input`). The drafter fuses them (`fc`, a norm) and stores every layer's key and value of
+  the result at the token's position.
 - A pass takes the block `[newest token, mask x 7]` at the next positions and runs it through its
   layers: RMS norm, a dynamic convolution of two taps over the block before and after attention and
   the feed-forward part, attention over the stored cells of the last 2048 positions and the block
@@ -542,6 +575,16 @@ embedding table and no head (those are the model's).
 - The chain is the greedy walk through that lattice: at each position the best score after the pick
   before. Its probability is the pick's share of the softmax of that row, which the conductor reads
   like the MTP block's.
+
+**The tap** comes from `dflash.target_feature_tap`: `layer_input` is the residual (the mean of the
+hyper-connection streams of a mixture), `attn_input` what the layer's first half reads (the mixed
+streams the read of the layer's first mixer leaves at `m`). Without the key the target decides:
+Qwen4-35B-A3B (the mixture whose default context is 262 144 tokens) reads the attention input,
+every other model the residual. The load line says which tap and whether the file or the model
+chose it. A dense model has one stream, where the residual is not normed or mixed, and refuses
+`attn_input` from a file by name. `tools/dflash-gguf.py` writes the key from
+`dflash_config.feature_tap_mode` (`hc_mean` -> `layer_input`, `attn_mix` -> `attn_input`), and for
+a 35B target defaults to `attn_input`, as llama.cpp's converter does.
 
 **Attention inside the block** follows the file (`dflash.attention.causal`, SGLang's `is_causal`):
 Inco AI's drafters let every row see every row of the block; RadixArk's drafter of Qwen4-35B-A3B is
@@ -583,7 +626,7 @@ drafter's: the fusion, the ring, the pass, the selector, the walk, the list. A m
 
 | | The 27B (`dense/part/dflash.rs`) | The mixtures (`mixture/part/dflash.rs`) |
 | --- | --- | --- |
-| Tap | the residual `x` before each target block; under a tensor split every device holds it after the merge, the drafter's device reads its own | the mean of the four hyper-connection streams before each target layer: the residual after the read of the layer's first mixer (the read applies the write before it), `hc` streams of `n` values per row |
+| Tap | the residual `x` before each target block; under a tensor split every device holds it after the merge, the drafter's device reads its own | the tap `dflash.target_feature_tap` names: without it `layer_input` for Flash-Next (the mean of the four hyper-connection streams after the read of the layer's first mixer, `hc` streams of `n` values per row) and `attn_input` for Qwen4-35B-A3B (the mixed streams the read leaves at `m`, one row of `n` values) |
 | Embedding of a token | its row of the table in page-locked host memory, decoded on the host | its row decoded on the host from the mapped file |
 | Draft head | the draft plan's (the first rows of the output head on the drafter's device, the draft vocabulary when there is one), in its own layout and products | the output head in the file's layout, the drafter's products |
 | Device | the draft plan's: one device, the one that embeds under a tensor split, the last one under a layer split | the part that holds the streams and the head: one device, or the mixer of two devices on every layer; or a device of its own that part drives (below) |
@@ -600,7 +643,7 @@ config that names one, in `dflash_config` or at the top level.
 scores of the first and the drafts to the CPU reference on a made-up model with both. The logits and the
 scores tell the two apart; the drafts of that model are the same either way.
 
-A mixture with a DFlash drafter does not read prompts layer by layer: the drafter reads the residual
+A mixture with a DFlash drafter does not read prompts layer by layer: the drafter reads the tap
 of a step's rows.
 
 **Inject.** A tap goes through its share of `fc` as soon as the model's layer gives it (the fusion
@@ -808,7 +851,8 @@ head drives it, with a stream, kernels and books of memory of its own. Two lanes
 (`ares_gpu::Lane`) connect the two devices: peer copies where each reaches the other's memory,
 page-locked host memory between them otherwise.
 
-- **Taps.** The tap hook takes the mean of the streams on the head's device. A step of up to 8
+- **Taps.** The tap hook takes the tap's rows on the head's device: the mean of the streams, or
+  the copy of one stream. A step of up to 8
   rows, which may run as recorded CUDA graphs, keeps them in rows of every tap at fixed addresses
   (a row of `taps x n_embd`), and they go in one parcel after the model's last layer: nothing in
   a graph waits for the other device. A wider step's tap goes in pieces of up to 1 024 rows as

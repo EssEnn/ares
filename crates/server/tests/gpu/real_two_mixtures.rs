@@ -64,7 +64,7 @@ fn write(dir: &Path, name: &str, model: &Synthetic, types: (GgmlType, GgmlType))
 
 fn ask(server: &Server, model: &str) -> serde_json::Value {
     let body = json!({ "model": model, "prompt": "a b c d e f g h", "max_tokens": 12,
-                       "temperature": 0 });
+                       "temperature": 0, "cache_prompt": false });
     let reply = server.post("/v1/completions", &body);
     assert_eq!(reply.status, 200, "{model}: {}", reply.body);
     reply.json()
@@ -107,10 +107,13 @@ fn two_mixtures_are_loaded_at_once_share_one_pool_and_answer_without_a_load_betw
     // The first, then the second beside it: nothing is unloaded for it.
     let a = ask(&server, "first");
     assert_eq!(server.state("first"), "loaded");
+    // The watch over the devices' memory looks every 50 ms: let it see the first model's expert
+    // slots before the second load plans its room against them.
+    std::thread::sleep(Duration::from_millis(100));
     let b = ask(&server, "second");
     assert_eq!(server.state("first"), "loaded", "the second was loaded beside the first");
     assert_eq!(server.state("second"), "loaded");
-    // Both answer, in turn, with no load between them, and greedily the same as before.
+    // Both answer, in turn, with no load between them, and cold the same as before.
     for _ in 0..3 {
         assert_eq!(ask(&server, "first")["choices"][0]["text"], a["choices"][0]["text"]);
         assert_eq!(ask(&server, "second")["choices"][0]["text"], b["choices"][0]["text"]);
