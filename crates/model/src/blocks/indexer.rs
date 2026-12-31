@@ -19,7 +19,7 @@
 //! - [`Indexer::commit`]: the raw keys of the rows that count go into the carry (a direct row
 //!   at once, a draft window's accepted rows at the next step's commit);
 //! - [`Indexer::select`]: the rows past the dense limit score the blocks they see
-//!   ([`score_rows`] rows at a time, into one buffer of scores), select their cells as lists
+//!   ([`score_rows`] rows at a time or more, into one buffer of scores), select their cells as lists
 //!   by the kind of entry the tables name, and hand the lists over to the attention's plan.
 //!
 //! Which products make the queries and raw keys, where the scratch lies and how the lists are
@@ -29,15 +29,16 @@
 use ares_cuda::Segment;
 use ares_gpu::{
     CommitSet, DevicePtr, ENTRY_CELLS, Gpu, IndexNorm, IndexerKernels, IndexerShape, KeyFormat,
-    ListedRow, SELECT_MAX_BLOCKS, SelectionRule, StepDims,
+    ListedRow, MAX_BATCH, SELECT_MAX_BLOCKS, SelectionRule, StepDims,
 };
 use ares_runtime::ModelError;
 
 use super::{PAGE_ENTRY, invalid, kv};
 use crate::pipeline::Shape;
 
-/// Rows past the dense limit score and select this many at a time, into one buffer of scores, so
-/// that the buffer does not grow with the rows of a step. A row's scores take 4 bytes per block
+/// The rows the buffer of the block scores has room for where a sequence has all its cells. The rows past the
+/// dense limit score and select so many at a time, or more while the sequences are shorter
+/// ([`Indexer::rows_at_once`]): the buffer does not grow with the rows of a step. A row's scores take 4 bytes per block
 /// of the longest sequence, so the rows go by the cells of a block, and the buffer takes 256
 /// bytes a cell whatever a block is: 256 rows of blocks of four, 64 of single cells.
 pub(crate) const fn score_rows(block: u32) -> u32 {
@@ -147,6 +148,8 @@ pub(crate) struct Selection {
     pub rows: u32,
     /// The blocks of the longest sequence a row may see.
     pub max_blocks: u32,
+    /// The cells the buffer of scores was made for, as [`Indexer::scores_bytes`] was told.
+    pub cells: u32,
     /// Where the lists are handed over to: the hand-over records and the plan's items.
     pub hands: DevicePtr,
     pub items: DevicePtr,
@@ -192,6 +195,14 @@ impl Indexer {
     /// `cells` cells, in `layers` attention layers that keep their scores apart.
     pub fn scores_bytes(&self, rows: u64, layers: u64, cells: u32) -> u64 {
         rows.min(u64::from(score_rows(self.shape.block))) * layers * self.max_blocks(cells) * 4
+    }
+
+    /// The rows whose scores fit the buffer made for sequences of up to `cells` cells
+    /// ([`Indexer::scores_bytes`]) at once, where the longest one has `max_blocks` blocks now.
+    fn rows_at_once(&self, max_blocks: u32, cells: u32) -> u32 {
+        let least = score_rows(self.shape.block);
+        let room = u64::from(least) * self.max_blocks(cells) / u64::from(max_blocks.max(1));
+        u32::try_from(room).unwrap_or(u32::MAX).max(least)
     }
 
     /// The key table's entry of a page whose page-table entry is `entry`: the keys of every
@@ -295,12 +306,14 @@ impl Indexer {
     }
 
     /// The selection of the cells each row past the dense limit reads: the rows' block scores
-    /// and lists, [`score_rows`] rows at a time, and the hand-over of the lists to the
-    /// attention's plan.
+    /// and lists, as many rows at a time as the buffer of the scores holds of the longest sequence
+    /// ([`Indexer::rows_at_once`]), and the hand-over of the lists to the attention's plan. The scores of a
+    /// step of more than [`MAX_BATCH`] rows come from the kernels for many, on the tensor cores where the
+    /// backend has such.
     ///
     /// # Safety
     ///
-    /// The contracts of `ares_cuda::Q4Kernels::{block_scores, select, hand_over}`.
+    /// The contracts of `ares_cuda::Q4Kernels::{block_scores, block_scores_of_many, select, hand_over}`.
     pub unsafe fn select<B: Gpu>(
         &self,
         kernels: &B::IndexerKernels,
@@ -308,25 +321,27 @@ impl Indexer {
         s: &Selection,
     ) -> Result<(), ModelError> {
         let cap = self.list_cap();
+        let at_once = self.rows_at_once(s.max_blocks, s.cells);
+        // The rows of a step of many are scored by the kernels for many, whatever a launch
+        // has of them: a row's scores are the same however a prompt is cut into such steps.
+        let many = s.rows > MAX_BATCH;
         let mut row0 = 0;
         // SAFETY: the caller's.
         unsafe {
             while row0 < s.rows {
-                let n = score_rows(self.shape.block).min(s.rows - row0);
-                kernels.block_scores(
-                    stream,
-                    self.shape,
-                    self.keys,
-                    s.plan_rows,
-                    s.u,
-                    s.weights,
-                    s.keys.table,
-                    s.keys.pool,
-                    s.scores,
-                    row0,
-                    n,
-                    s.max_blocks,
-                )?;
+                let n = at_once.min(s.rows - row0);
+                let (shape, keys, weights, table) = (self.shape, self.keys, s.weights, s.keys);
+                let (rows, scores, u) = (s.plan_rows, s.scores, s.u);
+                let (table, pool, blocks) = (table.table, table.pool, s.max_blocks);
+                if many {
+                    kernels.block_scores_of_many(
+                        stream, shape, keys, rows, u, weights, table, pool, scores, row0, n, blocks,
+                    )?;
+                } else {
+                    kernels.block_scores(
+                        stream, shape, keys, rows, u, weights, table, pool, scores, row0, n, blocks,
+                    )?;
+                }
                 kernels.select(
                     stream,
                     self.shape,
@@ -380,5 +395,11 @@ mod tests {
         let of = |block| Indexer { shape: IndexerShape { block, ..ix.shape }, ..ix };
         assert_eq!(of(4).scores_bytes(4096, 1, cells), 256 * 65_536 * 4);
         assert_eq!(of(1).scores_bytes(4096, 1, cells), 64 * 262_144 * 4);
+        // A shorter sequence has more rows in them.
+        let single = of(1);
+        assert_eq!(single.rows_at_once(cells, cells), 64);
+        assert_eq!(single.rows_at_once(12_000, cells), 1398);
+        assert!(1398 * 12_000 * 4 <= single.scores_bytes(4096, 1, cells));
+        assert_eq!(of(4).rows_at_once(1, 4), 256);
     }
 }

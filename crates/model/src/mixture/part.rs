@@ -74,6 +74,7 @@ mod pass;
 mod predict;
 pub(in crate::mixture) mod regions;
 mod resume;
+mod rounds;
 mod two;
 mod wide;
 
@@ -86,7 +87,9 @@ use mailbox::Mailbox;
 pub(super) use mtp::own_bytes;
 #[cfg(test)]
 pub use pass::ChunkAt;
-pub use pass::{MicroPlan, PASS_RING, PassAt, PassLayout, PassSizes, chunks_of, micro_batches_at};
+pub use pass::{
+    MicroPlan, PASS_RING, PassAt, PassLayout, PassPieces, PassSizes, chunks_of, micro_batches_at,
+};
 use regions::{LIST_CORE, LIST_MOE, LIST_RECORD};
 
 use super::board::Board;
@@ -202,14 +205,16 @@ pub struct Options {
     /// come in that order. `None`: row `r` is token `r`.
     pub head_order: Option<Arc<[u32]>>,
     /// The most rows of a wide step in which the CPU computes experts that the step misses
-    /// and that few rows picked (`wide.rs`); a wider step brings every miss through transit.
+    /// (`wide.rs`), those that few rows picked first; a wider step brings every miss through transit.
     /// The part keeps the buffers for it: the sums on the device, and the rows' activations
-    /// and the sums in page-locked memory.
+    /// and the sums in page-locked memory, which bound the rows too ([`Options::wide_cpu_rows`]).
     pub cpu_rows: u32,
     /// The most rows of a prompt the part reads layer by layer (`part/pass.rs`); 0 for none.
     /// The buffers of the CPU's share are sized for passes of up to [`Options::cpu_rows`] rows
     /// too.
     pub pass_rows: u32,
+    /// How large the pieces of a pass are: for tests.
+    pub pieces: PassPieces,
     /// Bytes the drafters take on the device with the output head beside the model: the MTP
     /// block, whose experts stay resident there, and a DFlash drafter. A split by layers counts
     /// them on the device that takes the head, so that every device's share of its layers'
@@ -288,8 +293,9 @@ impl Default for Options {
             prune: None,
             predict: 2,
             head_order: None,
-            cpu_rows: wide::CPU_ROWS,
+            cpu_rows: u32::MAX,
             pass_rows: 0,
+            pieces: PassPieces::default(),
             drafter_bytes: 0,
             mtp_block: None,
             mtp_window: MtpWindow::default(),
@@ -301,13 +307,21 @@ impl Default for Options {
 
 impl Options {
     /// The most rows of a wide step or a pass in which the CPU takes part
-    /// ([`Options::cpu_rows`]): none with [`Precision::Exact`], whose wide steps multiply the
+    /// ([`Options::cpu_rows`]), where the experts read rows of `width` values: as many as
+    /// `wide::CPU_ACT_BYTES` hold, and none with [`Precision::Exact`], whose wide steps multiply the
     /// experts' f16 rows, where the CPU's are 8-bit.
-    pub fn wide_cpu_rows(&self) -> u32 {
+    pub fn wide_cpu_rows(&self, width: u64) -> u32 {
+        // A byte a value, and a scale and a sum for 32 of them.
+        let held = wide::CPU_ACT_BYTES / (width + width / 4).max(1);
         match self.precision {
             Precision::Exact => 0,
-            _ => self.cpu_rows.min(self.max_rows.max(self.pass_rows)),
+            _ => self.cpu_rows.min(self.max_rows.max(self.pass_rows)).min(held as u32),
         }
+    }
+
+    /// The rows of a piece of the CPU's sums ([`PassPieces::sums_rows`]).
+    pub(crate) fn cpu_sums_rows(&self, width: u64) -> u32 {
+        self.wide_cpu_rows(width).min(self.pieces.sums_rows)
     }
 
     /// The most rows of a step on the part's own scratch.
@@ -788,6 +802,7 @@ pub struct Part<B: MixtureGpu = Cuda> {
     /// For a test: how long the thread of a worker stands still in the next layer it enqueues before
     /// it reads the experts' input ([`Part::read_input_late`]).
     input_late: Option<std::time::Duration>,
+    pass_plans: Option<pass::PlanStage<B>>,
     /// What a part that runs the model's MTP block needs besides a layer.
     mtp: Option<mtp::State<B>>,
     /// The pruning of the routers of a part that routes.
@@ -1313,6 +1328,7 @@ impl<B: MixtureGpu> Part<B> {
             pass: None,
             pass_ring: Vec::new(),
             input_late: None,
+            pass_plans: None,
             mtp: None,
             prune: None,
             predict,
@@ -3335,6 +3351,8 @@ impl<B: MixtureGpu> Part<B> {
         });
         // Router and experts that read the streams as they are here.
         let early = layer.ffn.moe().and_then(|moe| moe.early).zip(self.moe_of(i));
+        // In a pass they may have, for every micro-batch, before this one's mixer.
+        let early = early.filter(|_| !self.has_routed(i));
         let early = early.map(|(read, k)| (read, self.router_rows(k, rows, true)));
         let (inj, m) = (self.at(s.inj_a), self.at(s.m));
         self.read(stream, &attn_mixer, write, Some(inj), m, early, push, rows)?;
@@ -3371,7 +3389,9 @@ impl<B: MixtureGpu> Part<B> {
         let moe = self.moe_of(i);
         // Where router and experts have rows of their own already, it is the shared expert's.
         let m = match moe {
-            Some(moe) if early.is_none() => self.router_rows(moe, rows, false),
+            Some(moe) if early.is_none() && !self.has_routed(i) => {
+                self.router_rows(moe, rows, false)
+            }
             _ => self.at(s.m),
         };
         let write = self.take_write();
@@ -3631,7 +3651,10 @@ impl<B: MixtureGpu> Part<B> {
         // The layer's number among those with experts, by which everything behind the router goes.
         let k = self.moe_of(i).ok_or_else(|| invalid("a router in a layer without experts"))?;
         if Self::is_wide(rows) {
-            return self.moe_wide(env, k, w);
+            if !self.has_routed(i) {
+                self.route_wide(env, k, w)?;
+            }
+            return self.shared_wide(env, k, w);
         }
         let s = self.f.s;
         let at = self.expert_at[k];
