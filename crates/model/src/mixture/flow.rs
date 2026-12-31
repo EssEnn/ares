@@ -610,6 +610,7 @@ impl<B: MixtureGpu> Flow<B> {
     /// by the devices' ordinals; less than 0 for what it has given back.
     pub(super) fn vram_since_booked(&self) -> Vec<(u32, i64)> {
         let now = self.vram();
+        debug_assert_eq!(now.len(), self.vram_booked.len(), "the books were settled at the start");
         now.iter()
             .zip(&self.vram_booked)
             .map(|(v, booked)| (v.ordinal, v.held as i64 - *booked as i64))

@@ -268,7 +268,8 @@ pub struct GpuExecutor<B: Backend = Cuda> {
     /// The device part that runs the image tower, for a model with one.
     tower_device: Option<usize>,
     links: Arc<Links<B>>,
-    /// What each device's part reserved in its ledger, by the device's ordinal.
+    /// What each device's part reserved in its ledger, with what the links hold there, by the
+    /// device's ordinal.
     booked: Vec<(u32, u64)>,
     seen: u64,
     in_flight: bool,
@@ -949,7 +950,7 @@ fn not_set_up(index: usize, name: &str, error: RuntimeError) -> RuntimeError {
 }
 
 /// Builds the part of one device and runs its jobs. `ready` gets the device's ordinal and the
-/// bytes its ledger holds once the part is open, or why it could not be.
+/// bytes its ledger and the links hold there once the part is open, or why it could not be.
 fn worker_main<B: Backend>(init: Init<B>, ready: mpsc::Sender<Result<(u32, u64), RuntimeError>>) {
     init.mailbox.bell.bind();
     let mailbox = init.mailbox.clone();
@@ -960,6 +961,7 @@ fn worker_main<B: Backend>(init: Init<B>, ready: mpsc::Sender<Result<(u32, u64),
     // unwind (the release profile aborts instead, and the process says where).
     let mut worker = match panic::catch_unwind(AssertUnwindSafe(|| Worker::new(init))) {
         Ok(Ok((worker, booked))) => {
+            let booked = booked + worker.links.device_bytes(index);
             let _ = ready.send(Ok((worker.device.ordinal(), booked)));
             worker
         }

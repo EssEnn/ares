@@ -317,11 +317,12 @@ impl MockEngine {
         self.shared.book.lock().unwrap().sends.clone()
     }
 
-    /// Makes the engine one that keeps statistics, and sets what they say.
+    /// Makes the engine one that keeps books of its VRAM, and sets what they say.
     pub fn set_vram(&self, held: &[(u32, u64)]) {
         self.shared.book.lock().unwrap().vram = held.to_vec();
     }
 
+    /// Makes the engine one that keeps statistics, and sets what they say.
     pub fn set_stats(&self, stats: EngineStats) {
         self.shared.book.lock().unwrap().stats = Some(stats);
     }

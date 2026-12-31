@@ -425,7 +425,8 @@ its rows, so requests that ran together each count all of them.
   `/models/sse`, and at its end the load's time (`Lease::loaded_in`), for
   `ares_last_load_seconds`. `ares_vram_bytes{device}` is read from the engine at every scrape
   (`Engine::vram_held`), and from its own books, since the device's free memory does not say which
-  model holds what: the bytes in each part's ledger once it is open (`Executor::vram_booked`), and
+  model holds what: the bytes in each part's ledger once it is open, with the buffers of the paths between the
+  devices (`Executor::vram_booked`; `Links::device_bytes`: they are there before the ledgers), and
   what the model holds beside them now (`Model::vram_beside_booked`): the pieces the tier of
   experts has given back or taken since (as last seen, where a step holds the store), and a
   drafter on a device of its own. Slots lent to a wide step stay counted, since the memory stays

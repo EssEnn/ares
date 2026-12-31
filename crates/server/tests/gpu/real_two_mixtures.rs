@@ -62,6 +62,16 @@ fn write(dir: &Path, name: &str, model: &Synthetic, types: (GgmlType, GgmlType))
     path
 }
 
+/// What `/metrics` says `model` holds of all its devices now, in bytes.
+fn vram_of(server: &Server, model: &str) -> u64 {
+    let reply = server.get(&format!("/metrics?model={model}"));
+    assert_eq!(reply.status, 200, "{model}: {}", reply.body);
+    let gauge = |line: &str| line.strip_prefix("ares_vram_bytes{")?.split(' ').nth(1)?.parse().ok();
+    let devices: Vec<u64> = reply.body.lines().filter_map(gauge).collect();
+    assert!(!devices.is_empty(), "no gauge of VRAM: {}", reply.body);
+    devices.iter().sum()
+}
+
 fn ask(server: &Server, model: &str) -> serde_json::Value {
     let body = json!({ "model": model, "prompt": "a b c d e f g h", "max_tokens": 12,
                        "temperature": 0 });
@@ -107,7 +117,17 @@ fn two_mixtures_are_loaded_at_once_share_one_pool_and_answer_without_a_load_betw
     // The first, then the second beside it: nothing is unloaded for it.
     let a = ask(&server, "first");
     assert_eq!(server.state("first"), "loaded");
+    let alone = vram_of(&server, "first");
     let b = ask(&server, "second");
+    // The gauge of the first follows what its expert slots gave to the second (#312).
+    let beside = vram_of(&server, "first");
+    eprintln!(
+        "RES the first holds {} MiB of VRAM alone and {} MiB beside the second, which holds {} MiB",
+        alone >> 20,
+        beside >> 20,
+        vram_of(&server, "second") >> 20
+    );
+    assert!(beside < alone, "{beside} bytes beside the second, {alone} alone");
     assert_eq!(server.state("first"), "loaded", "the second was loaded beside the first");
     assert_eq!(server.state("second"), "loaded");
     // Both answer, in turn, with no load between them, and greedily the same as before.

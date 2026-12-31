@@ -288,8 +288,8 @@ pub trait Executor: Send {
         0
     }
 
-    /// The bytes each device's part reserved in its ledger of VRAM when it was opened, by the
-    /// device's ordinal. The default is an executor that keeps no such books.
+    /// The bytes of VRAM each device's part reserved in its ledger when it was opened, with what
+    /// the paths between the devices hold there, by the device's ordinal. The default is an executor that keeps no such books.
     fn vram_booked(&self) -> Vec<(u32, u64)> {
         Vec::new()
     }
