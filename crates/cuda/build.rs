@@ -117,6 +117,7 @@ const MODULES: &[&str] = &[
     "sampler",
     "dflash",
     "lora",
+    "fp8",
     FP4,
 ];
 
@@ -195,6 +196,7 @@ fn main() {
             cmd.arg("-I").arg("kernels");
             let codes: Vec<String> = match *module {
                 FP4 => vec![FP4_CODE.to_owned()],
+                "fp8" => vec!["89".to_owned()],
                 _ => archs.iter().map(u32::to_string).collect(),
             };
             for code in codes {

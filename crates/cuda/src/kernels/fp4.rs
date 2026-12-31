@@ -17,11 +17,25 @@ use crate::sys::{CU_TENSOR_MAP_SWIZZLE_64B, CU_TENSOR_MAP_SWIZZLE_NONE, CUtensor
 /// Built for sm_120a alone, empty in a build without class 12.0 (`build.rs`).
 static IMAGE: Image = image!("fp4");
 
+/// The prototype for class 8.9 (`kernels/fp8.cu`, #444): the same calls with other products.
+static FP8: Image = image!("fp8");
+
+/// Which product the prototype runs, `ARES_FP8`: `1` or `2` terms of FP8, `int8`; else none.
+fn fp8_mode() -> Option<u32> {
+    match std::env::var("ARES_FP8").ok()?.as_str() {
+        "int8" => Some(0),
+        "1" => Some(1),
+        "2" => Some(2),
+        _ => None,
+    }
+}
+
 /// The shape of a block (`TERMS`, `BATCH`, `BR`, `THREADS` and `Shared` in `kernels/fp4.cuh`).
 const TERMS: u32 = 2;
 const BATCH_ROWS: u32 = 128;
 const WEIGHT_ROWS: u32 = 128;
 const THREADS: u32 = 384;
+const FP8_SHARED: u32 = 4 * 128 * 80 + 128 * 8 + 4 * 128 * 4;
 const SHARED: u32 = 3 * (256 + 128) * 64 + 2 * 256 * 16 + 3 * 128 * 8 + 128;
 
 /// The arguments of `ares_fp4_product`, field by field those of `Params`.
@@ -45,6 +59,8 @@ pub struct Fp4 {
     device: Device,
     product: Function,
     quantize: Function,
+    /// The mode of the prototype for class 8.9.
+    fp8: Option<u32>,
 }
 
 impl Kernels {
@@ -113,6 +129,12 @@ impl Fp4 {
 
     /// The kernels, `None` on a device or in a build without them.
     pub fn load(device: &Device) -> Result<Option<Self>> {
+        if device.info().compute_capability == (8, 9) {
+            return match fp8_mode() {
+                Some(mode) => Self::load_fp8(device, mode).map(Some),
+                None => Ok(None),
+            };
+        }
         if device.info().compute_capability != (12, 0) || IMAGE.cuda.is_empty() {
             return Ok(None);
         }
@@ -120,7 +142,16 @@ impl Fp4 {
         let product = module.function("ares_fp4_product")?;
         product.allow_dynamic_shared(SHARED)?;
         let quantize = module.function("ares_fp4_quantize")?;
-        Ok(Some(Self { device: device.clone(), product, quantize }))
+        Ok(Some(Self { device: device.clone(), product, quantize, fp8: None }))
+    }
+
+    /// The prototype for class 8.9 in `mode` (`fp8_mode`).
+    pub fn load_fp8(device: &Device, mode: u32) -> Result<Self> {
+        let module = Module::built(device, &FP8)?;
+        let product = module.function(&format!("ares_fp8_product_{mode}"))?;
+        product.allow_dynamic_shared(FP8_SHARED)?;
+        let quantize = module.function(&format!("ares_fp8_quantize_{mode}"))?;
+        Ok(Self { device: device.clone(), product, quantize, fp8: Some(mode) })
     }
 
     /// The offsets of the scales and of the rows' factors in `n_batch` prepared rows, and their
@@ -135,7 +166,10 @@ impl Fp4 {
 
     /// The bytes [`Fp4::quantize`] writes.
     pub fn activation_bytes(n_in: u32, n_batch: u32) -> u64 {
-        Self::sections(n_in, n_batch).2
+        // The prototype's rows: at most two of FP8 with its pitch, and a factor.
+        let fp8 = u64::from(n_batch.next_multiple_of(8))
+            * (2 * u64::from((n_in.div_ceil(64) + 1) | 1) * 64 + 4);
+        Self::sections(n_in, n_batch).2.max(fp8)
     }
 
     /// Rounds `n_batch` rows of `n_in` f32 values to two terms of FP4 each.
@@ -155,6 +189,13 @@ impl Fp4 {
         Self::check(n_in, n_batch)?;
         check_align("activations", x, 16)?;
         check_align("prepared activations", out, 16)?;
+        if let Some(mode) = self.fp8 {
+            let args = Args::new().ptr(x).ptr(out).u32(n_in).u32(n_batch);
+            let (blocks, threads) =
+                if mode == 0 { ((n_in / 64 * n_batch).div_ceil(8), 256) } else { (n_batch, 512) };
+            // SAFETY: the argument list matches ares_fp8_quantize_*; the ranges are the caller's.
+            return unsafe { self.quantize.launch(stream, [blocks, 1, 1], [threads, 1, 1], 0, args) };
+        }
         let (scales, rows, _) = Self::sections(n_in, n_batch);
         let args = Args::new()
             .ptr(x)
@@ -203,6 +244,19 @@ impl Fp4 {
         Self::check(n_in, n_batch)?;
         check_align("weight matrix", w.at, 8)?;
         check_align("prepared activations", act, 16)?;
+        if let Some(mode) = self.fp8 {
+            let rows = if mode == 2 { n_batch.next_multiple_of(8) * 2 } else { n_batch };
+            let tiles = rows.div_ceil(128);
+            let l2 = self.device.info().l2_cache_bytes;
+            let group = super::layout::group_of(l2, 128 * u64::from(n_in), tiles);
+            let args = Args::new().ptr(w.at).ptr(act).ptr(y).u32(n_in).u32(n_out).u32(n_batch);
+            let args = args.u32(group).f32(w.factor);
+            let blocks = n_out.div_ceil(128) * tiles;
+            // SAFETY: the argument list matches ares_fp8_product_*; the ranges are the caller's.
+            return unsafe {
+                self.product.launch(stream, [blocks, 1, 1], [256, 1, 1], FP8_SHARED, args)
+            };
+        }
         let (scales, rows, _) = Self::sections(n_in, n_batch);
         let k = u64::from(n_in);
         let batch_tiles = n_batch.div_ceil(BATCH_ROWS);
