@@ -42,6 +42,8 @@ the release's notes.
 - Prompts of Qwen4-35B on NVIDIA cards 1.5 % faster: its stream mixers are read in a quarter less time (#589)
 - The CPU computes experts in MXFP4 (Mistral 5 Nano) with a kernel of their own (#605)
 - Models with more than 8 query heads a KV head read K and V in RAM faster on CUDA, 12 to 15 times on an RTX 5060 Ti: Mistral 5 Nano keeps more experts in VRAM there and decodes 7 to 9 % faster at short lengths; cold prompts past 100K tokens are read 1.5 % slower (#606)
+- Drafts of an MTP block are asked for and end by what the rows cost that verify them: for one request on an RTX 5060 Ti Qwen4-35B and Mistral 5 Nano write short replies, and replies behind 6000 tokens, 2 to 7 % faster (#624)
+- A load on Vulkan makes five pipelines fewer (#620)
 - A prompt that shares only the first part of a long earlier one resumes inside it where the experts need the RAM: on an RTX 4080 the 35B reads 280K tokens, half of them cached, in 53 to 56 s, 86 to 88 s before (#616)
 
 ### Bug fixes
@@ -59,6 +61,10 @@ the release's notes.
 - A long prompt or a large grammar no longer holds up other requests while it is tokenized (#579)
 - A download or a prompt cache on the drive is no longer taken for in use when a program was started while the one before it ended (#590)
 - A card whose memory is full while its kernels are loaded is named, with that reason; the message spoke of a missing function (#596)
+- The DFlash2 drafter of Qwen4-35B-A3B reads the state it was trained on: more of its drafts are right (#622)
+- With both cards on every layer, a long prompt could give a wrong answer (#621)
+- With both cards on every layer, a request that came while a long prompt was read could stop the engine (#621)
+- A dense model split over several cards keeps the shares it measured and takes them at the next load, so a restart with `--cache` finds its prompt cache on the drive (#627)
 
 ### Other
 
@@ -69,6 +75,7 @@ the release's notes.
 - A mixture stepped by hand, as in tests and tools, no longer frees its memory while a kernel still waits for the other card (#600)
 - A study: the attention layers of the 27B and Muse Glimmer share too little for one small K and V code per token (#602)
 - A study: a better input for the early routers names a third to a half more of the experts that only the drive holds (#607)
+- The server's tests with real models expect what the server does today, and `ares_expert_read_in_place_total` is documented (#634)
 
 ## 0.1.0 - 2026-12-29
 

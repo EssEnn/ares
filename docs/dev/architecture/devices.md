@@ -213,7 +213,7 @@ and a decode step takes 26.8 ms.
 costs decode 6 %. Without `--shares` the dense pipeline shares by the copy rate each device
 measured at load (`load/devices.rs` `copy_rate`, the rate the roles are ordered by), or by the
 reported bandwidth where a device has none; `ares setup` measures the same rates
-(`load::cuda_rates`). That rate is of copies inside a card's memory, which bounds decode; the
+(`load::native_rates`). That rate is of copies inside a card's memory, which bounds decode; the
 tensor cores that bound prompts are not measured.
 
 <details>
@@ -395,7 +395,7 @@ pieces than its entries and one. At real contexts the planner's bound is the sma
 512 cells of the tests' made-up model the per-entry bound keeps a lent step of 32 rows within
 what the expert slots lend.
 
-`tests/real_devices.rs` loads the 27B three ways (two sequences, K and V `q8`, no drafters) and
+`tests/gpu/real_devices.rs` loads the 27B three ways (two sequences, K and V `q8`, no drafters) and
 compares the planned pages and the text: 890 pages with the heads following the weights, 1770 with
 a quarter of them on the 4070, 1946 by the context (248 832 tokens; the model's 262 144 do not fit
 at `q8`); the same answer in all three.
