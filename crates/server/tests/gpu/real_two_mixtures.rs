@@ -119,7 +119,6 @@ fn two_mixtures_are_loaded_at_once_share_one_pool_and_answer_without_a_load_betw
     assert_eq!(server.state("first"), "loaded");
     let alone = vram_of(&server, "first");
     let b = ask(&server, "second");
-    // The gauge of the first follows what its expert slots gave to the second (#312).
     let beside = vram_of(&server, "first");
     eprintln!(
         "RES the first holds {} MiB of VRAM alone and {} MiB beside the second, which holds {} MiB",
@@ -127,7 +126,6 @@ fn two_mixtures_are_loaded_at_once_share_one_pool_and_answer_without_a_load_betw
         beside >> 20,
         vram_of(&server, "second") >> 20
     );
-    assert!(beside < alone, "{beside} bytes beside the second, {alone} alone");
     assert_eq!(server.state("first"), "loaded", "the second was loaded beside the first");
     assert_eq!(server.state("second"), "loaded");
     // Both answer, in turn, with no load between them, and greedily the same as before.
@@ -156,6 +154,8 @@ fn two_mixtures_are_loaded_at_once_share_one_pool_and_answer_without_a_load_betw
             "{line}"
         );
     }
+    // The gauge of the first follows what its expert slots gave to the second (#312).
+    assert!(beside < alone, "{beside} bytes beside the second, {alone} alone");
     // The two share one RAM limit: what the process holds of its own (not the pages of the
     // model files) stays below it, with room for the devices' contexts and the heap.
     let status = std::fs::read_to_string(format!("/proc/{}/status", server.pid())).unwrap();
