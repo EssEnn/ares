@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ares_runtime::SequenceFault;
-use ares_runtime::expert_store::{WideCpu, WidePick};
+use ares_runtime::expert_store::{WideCpu, WidePick, WideSums};
 
 use super::Error;
 use super::board::Board;
@@ -242,8 +242,8 @@ pub(super) struct Misses<B: MixtureGpu = Cuda> {
     first: u32,
     rows: u32,
     /// The board that has the layer's picks: the part's own, or the mixer's for a worker,
-    /// which does not route. `relay` says the first round waits for them. In a pass, the
-    /// picks of all its rows instead (`span`).
+    /// which does not route. In a pass, the picks of all its rows instead (`span`). `relay` says the
+    /// first round waits for them, as a worker's does and one of a pass.
     source: Arc<Board<B>>,
     relay: bool,
     span: Option<Arc<SpanPicks<B>>>,
@@ -263,11 +263,17 @@ pub(super) struct Misses<B: MixtureGpu = Cuda> {
     computed: usize,
     begun: Instant,
     stats: WideStats,
-    /// The CPU's part: its jobs; their sums with the first row they are for, until the part
-    /// takes them; and when the rounds ended.
+    /// The CPU's part: its job; its sums, until the part has taken them, with how many rows of them it
+    /// has; and when the rounds ended.
     cpu: Option<WideCpu>,
-    cpu_sums: Option<(u32, Vec<f32>)>,
+    cpu_sums: Option<(WideSums, u32)>,
     rounds_ended: Option<Instant>,
+    /// Micro-batches of the layer are still to be enqueued ([`Misses::begin_pass`] with `ahead`). Each
+    /// writes its rows of the layer's output, which the sums are added to: the layer does not end before.
+    ahead: bool,
+    /// When the last of them was. The device had them to compute until then: what the experts kept the
+    /// layer waiting begins here ([`Misses::waited_alone`]).
+    alone: Instant,
 }
 
 /// What a wide step leaves of the experts of store layer `at` (model layer `layer`) that have a
@@ -311,7 +317,8 @@ impl<B: MixtureGpu> Misses<B> {
     /// [`Misses::begin`] for a layer of a pass: the picks of the group's rows (`first` in the
     /// pass, `rows` of them) reach the host in `span` (`env` is the step of all the pass's
     /// rows), from this part's router or, with `relay`, from the part that routes, whose picks
-    /// the first round waits for.
+    /// the first round waits for. `ahead`: the experts run beside the layer's micro-batches, and the
+    /// layer ends behind [`Misses::all_enqueued`].
     #[allow(clippy::too_many_arguments)]
     pub(super) fn begin_pass(
         part: &mut Part<B>,
@@ -319,14 +326,30 @@ impl<B: MixtureGpu> Misses<B> {
         feed: &Feed<B>,
         index: usize,
         layer: usize,
-        first: u32,
-        rows: u32,
+        (first, rows): (u32, u32),
         span: Arc<SpanPicks<B>>,
         relay: bool,
+        ahead: bool,
         owned: &dyn Fn(u32) -> bool,
     ) -> Result<Self, Error> {
         let board = relay.then(|| part.board());
-        Self::begin_with(part, env, feed, index, layer, first, rows, board, Some(span), owned)
+        let span = Some(span);
+        let misses =
+            Self::begin_with(part, env, feed, index, layer, first, rows, board, span, owned)?;
+        Ok(Self { ahead, ..misses })
+    }
+
+    /// Every micro-batch of the layer has been enqueued: the layer may end.
+    pub(super) fn all_enqueued(&mut self) {
+        self.ahead = false;
+        self.alone = Instant::now();
+    }
+
+    /// What the layer has waited for the experts asked for at `since` with nothing else to run: nothing
+    /// while its micro-batches are being enqueued. The hand-over of a pass and the reads ahead are decided
+    /// by it.
+    fn waited_alone(&self) -> Duration {
+        if self.ahead { Duration::ZERO } else { self.since.max(self.alone).elapsed() }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -353,7 +376,8 @@ impl<B: MixtureGpu> Misses<B> {
                 None => 0,
             })
             .collect();
-        let relay = source.is_some();
+        // The rounds of a pass are planned from the picks, once those have reached the host.
+        let relay = source.is_some() || span.is_some();
         if !relay {
             part.experts_round(env, layer, &resident, None)?;
         }
@@ -380,6 +404,8 @@ impl<B: MixtureGpu> Misses<B> {
             cpu: None,
             cpu_sums: None,
             rounds_ended: None,
+            ahead: false,
+            alone: Instant::now(),
         })
     }
 
@@ -469,8 +495,10 @@ impl<B: MixtureGpu> Misses<B> {
                         let counts = part.picked_counts(self.layer, self.rows, record);
                         let picks = self.split_for_cpu(feed, record, &counts);
                         if !picks.is_empty() {
-                            let cpu =
-                                feed.store.wide_cpu(self.at, self.rows as usize, act, &picks)?;
+                            let rows = self.rows as usize;
+                            // SAFETY: the part's copy of the rows' input is not written before the
+                            // next layer is enqueued, after this one's end or the drop of `self`.
+                            let cpu = unsafe { feed.store.wide_cpu(self.at, rows, act, &picks)? };
                             self.cpu = Some(cpu);
                         }
                     }
@@ -519,7 +547,8 @@ impl<B: MixtureGpu> Misses<B> {
                     {
                         return Ok(Progress::Waiting);
                     }
-                    self.stats.bring_wait += self.since.elapsed();
+                    let waited = self.waited_alone();
+                    self.stats.bring_wait += waited;
                     let model_layer = part.moe_layer(self.layer);
                     let left =
                         self.beyond(feed, env, model_layer, self.arrived.iter().map(|a| a.0));
@@ -548,7 +577,8 @@ impl<B: MixtureGpu> Misses<B> {
                     if !batch.iter().all(|e| feed.store.in_vram(self.at, *e)) {
                         return Ok(Progress::Waiting);
                     }
-                    self.stats.bring_wait += self.since.elapsed();
+                    let waited = self.waited_alone();
+                    self.stats.bring_wait += waited;
                     let model_layer = part.moe_layer(self.layer);
                     let left = self.beyond(feed, env, model_layer, batch.iter().copied());
                     let mut table = vec![0u64; self.resident.len()];
@@ -603,6 +633,11 @@ impl<B: MixtureGpu> Misses<B> {
         env: &StepEnv<'_, B>,
         feed: &mut Feed<B>,
     ) -> Result<Progress, Error> {
+        if self.ahead {
+            // Folded now, the sums would be lost to the micro-batches that write their rows after it.
+            self.serve_cpu(part, env, feed)?;
+            return Ok(Progress::Waiting);
+        }
         let ended = *self.rounds_ended.get_or_insert_with(Instant::now);
         if !self.serve_cpu(part, env, feed)? {
             return Ok(Progress::Waiting);
@@ -704,15 +739,18 @@ impl<B: MixtureGpu> Misses<B> {
     ) -> Result<bool, Error> {
         if self.cpu.as_ref().is_some_and(WideCpu::is_done) {
             let cpu = self.cpu.take().expect("the CPU's part");
-            let rows = cpu.rows();
-            let n = feed.layout().shapes[self.at].n_embd as usize;
-            let mut sums = vec![0.0f32; rows.len() * n];
-            feed.store.wide_cpu_end(cpu, &mut sums)?;
-            self.cpu_sums = Some((rows.start, sums));
+            self.cpu_sums = Some((feed.store.wide_cpu_end(cpu)?, 0));
         }
-        if let Some((first, sums)) = &self.cpu_sums {
-            if !part.add_cpu_sums(env, *first, sums)? {
-                return Ok(false);
+        if let Some((sums, taken)) = &mut self.cpu_sums {
+            let (rows, values) = (sums.rows(), sums.values());
+            let n = feed.layout().shapes[self.at].n_embd as usize;
+            while rows.start + *taken < rows.end {
+                let left = &values[*taken as usize * n..];
+                let some = part.add_cpu_sums(env, rows.start + *taken, left)?;
+                if some == 0 {
+                    return Ok(false);
+                }
+                *taken += some;
             }
             self.cpu_sums = None;
         }
