@@ -150,7 +150,7 @@ fn main() -> Result<()> {
     for (n_in, n_out, n) in [(256usize, 128usize, 1usize), (1024, 397, 300), (4096, 640, 512)] {
         let mut w = blocks::random_blocks(&mut rng, TY, n_out * n_in / 64);
         // Scales as a converter leaves them: within a few powers of two of the largest.
-        for b in w.chunks_exact_mut(36) {
+        for b in w.as_chunks_mut::<36>().0 {
             b[..4].iter_mut().for_each(|s| *s = 0x50 + *s % 0x28);
         }
         let x: Vec<f32> = (0..n * n_in).map(|_| rng.activation()).collect();
@@ -207,7 +207,7 @@ fn main() -> Result<()> {
     let copies = (u64::from(device.info().l2_cache_bytes) * 2).div_ceil(bytes).max(2);
     let w = DeviceBuffer::new(&device, bytes * copies)?;
     let mut host = blocks::random_blocks(&mut rng, TY, (bytes / 36) as usize);
-    for b in host.chunks_exact_mut(36) {
+    for b in host.as_chunks_mut::<36>().0 {
         b[..4].iter_mut().for_each(|s| *s = 0x50 + *s % 0x28);
     }
     (0..copies).try_for_each(|i| w.write(i * bytes, &host))?;
