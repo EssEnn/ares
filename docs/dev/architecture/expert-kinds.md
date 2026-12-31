@@ -239,7 +239,7 @@ kernel that does not take an argument does not compile.
 Mistral's experts read `z = latent_down @ c`, 768 values, and their sum goes through `latent_up @
 (rms(sum) * norm)`. The store's `ExpertShape::n_embd` is the experts' width, so the kernels, the
 host's share, the record's rows and the CPU's sums are 768 wide without a change. The parts
-around them are `part/latent.rs`, which `Part::moe`, `moe_wide` and `fold_experts` call:
+around them are `part/latent.rs`, which `Part::moe`, `route_wide`, `shared_wide` and `fold_experts` call:
 
 | | Up to 8 rows | Many rows | A pass |
 | --- | --- | --- | --- |
@@ -250,10 +250,12 @@ around them are `part/latent.rs`, which `Part::moe`, `moe_wide` and `fold_expert
 They are products and norms that exist (`product`, `rms_norm_f32`, `add_f32`), seven launches more
 in a decode layer. Fusing them is a matter of speed and waits for a profile of the real model.
 
-**A chunk of a pass is counted in bytes.** Ten picks of 4096 hidden values are 82.5 KiB a row,
-against 8.25 on the 35B. A chunk keeps its 8192 rows where their hidden values take at most 104 MiB,
-as with both Qwen4 files, and has fewer otherwise: 1290 for Mistral, so two micro-batches of 512,
-and 3824 for DeepSeek. The scratch of a wide step of 512 rows takes 41 MiB for them on Mistral, 4 on
+**A launch of a pass is counted in bytes.** Ten picks of 4096 hidden values are 82.5 KiB a row,
+against 8.25 on the 35B. A chunk has 8192 rows for every model, and the hidden values of one launch take at
+most 104 MiB: a round computes a chunk of both Qwen4 files at once, and Mistral's in launches of up to
+12 908 pairs, 1290 rows' worth
+([flash-next-prompts.md](flash-next-prompts.md)). Until 2026-12-30 the chunk itself was cut, at 1290 rows for
+Mistral and 3824 for DeepSeek. The scratch of a wide step of 512 rows takes 41 MiB for them on Mistral, 4 on
 the 35B.
 
 ### The shared expert and the dense part

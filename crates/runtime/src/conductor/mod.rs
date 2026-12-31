@@ -899,6 +899,8 @@ pub(crate) struct Conductor {
     published_at: Option<Instant>,
     step_no: u64,
     after_idle: bool,
+    /// Whether the last step read a prompt.
+    prompt_ran: bool,
     /// When the last device finished the previous step, on the executor's clock.
     last_done_ns: Option<u64>,
     failed: Option<String>,
@@ -1124,6 +1126,7 @@ impl Conductor {
             paused_due: Vec::new(),
             step_no: 0,
             after_idle: true,
+            prompt_ran: false,
             last_done_ns: None,
             failed: None,
             failure: std::sync::Arc::default(),
@@ -1151,10 +1154,10 @@ impl Conductor {
             // prompt's reads of experts from the same drive (review 2 of
             // #90). A request that comes in holds them at once.
             let prompting = self.prompting();
+            self.weigh_the_cache();
             if let Err(message) = self.keep_the_floor() {
                 self.fail(message);
             }
-            self.weigh_the_cache();
             let moving = match &mut self.cache {
                 Some(cache) => {
                     cache.hold_writes(prompting);

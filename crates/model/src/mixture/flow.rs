@@ -24,7 +24,9 @@ use ares_core::units::Bytes;
 use ares_gpu::{DevicePtr, MAX_BATCH};
 use ares_runtime::expert_store::PoolSeat;
 use ares_runtime::vram::{VramHeld, VramUser};
-use ares_runtime::{DropLatch, Kept, ModelError, PinnedRam, RecordView, SequenceFault};
+use ares_runtime::{
+    DropLatch, ExpertsWorth, Kept, ModelError, PinnedRam, RecordView, SequenceFault,
+};
 
 use super::feed::Feed;
 use super::invalid;
@@ -443,7 +445,7 @@ impl<B: MixtureGpu> Flow<B> {
             followed: (0..parts).map(|_| AtomicUsize::new(0)).collect(),
             begun: AtomicU64::new(0),
             finished: AtomicUsize::new(0),
-            // The first step tells it, too.
+            // The first step that knows something tells it, too.
             worth_steps: AtomicUsize::new(TELL_WORTH_EVERY - 1),
             failed: AtomicBool::new(false),
             uploads_seen: AtomicU64::new(0),
@@ -1121,15 +1123,6 @@ impl<B: MixtureGpu> Flow<B> {
         }
     }
 
-    /// Whether the tier of experts says at this step what its slots in RAM spare: every [`TELL_WORTH_EVERY`] steps.
-    fn worth_due(&self) -> bool {
-        if self.worth_steps.fetch_add(1, Ordering::AcqRel) + 1 < TELL_WORTH_EVERY {
-            return false;
-        }
-        self.worth_steps.store(0, Ordering::Release);
-        true
-    }
-
     /// A part has ended its step on the device: the last of them ends it for
     /// the store, unless it only drafted (`store` false).
     pub(super) fn finish(&self, store: bool) -> Result<(), ModelError> {
@@ -1149,11 +1142,8 @@ impl<B: MixtureGpu> Flow<B> {
                     feed.store.set_vram_target(d, allowed.load(Ordering::Acquire));
                 }
                 feed.end_step()?;
-                // Every [`TELL_WORTH_EVERY`] steps the tier of experts says what its RAM slots spare: the
-                // prompt cache weighs its conversations against them (`cache/weigh.rs`).
-                if self.worth_due() {
-                    self.ram.set_experts_worth(feed.store.ram_worth());
-                }
+                // The prompt cache weighs its conversations against it (`cache/weigh.rs`).
+                tell_worth(&self.worth_steps, &self.ram, || feed.store.ram_worth());
                 // What the tier gave up at the end of this step is unlocked
                 // here, where every device has ended the step and none has
                 // begun the next.
@@ -1356,6 +1346,26 @@ impl<B: MixtureGpu> Flow<B> {
         Ok(())
     }
 
+    /// Takes the steps of `misses`, the experts of `layer` on the part of `turn`, that do not wait. Returns
+    /// whether they are computed.
+    pub(super) fn advance(
+        &self,
+        layer: usize,
+        turn: &mut Turn<'_, '_, B>,
+        misses: &mut Misses<B>,
+    ) -> Result<bool, ModelError> {
+        // A part that does not route waits for the picks of the part that does, which have
+        // reached the host once that part has enqueued the layer; the picks of a pass come with
+        // the pass.
+        let routing = turn.routing;
+        let mixer = routing.mixer.filter(|_| !turn.pass);
+        let routed = mixer.is_none_or(|mixer| self.enqueued[mixer].load(Ordering::Acquire) > layer);
+        let owned = |expert: u32| routing.owns(layer, expert);
+        let progress =
+            misses.advance(turn.part, turn.env, &mut self.lock_feed(), routed, &owned)?;
+        Ok(progress == Progress::Done)
+    }
+
     /// Serves the store until each of `misses`, one for each of `turns`, has brought and
     /// computed what its part misses of `layer`.
     pub(super) fn complete(
@@ -1369,23 +1379,7 @@ impl<B: MixtureGpu> Flow<B> {
         loop {
             let mut done = true;
             for (misses, turn) in misses.iter_mut().zip(turns.iter_mut()) {
-                // A part that does not route waits for the picks of the part that does,
-                // which have reached the host once that part has enqueued the layer; the
-                // picks of a pass come with the pass.
-                let routed = turn.pass
-                    || turn
-                        .routing
-                        .mixer
-                        .is_none_or(|mixer| self.enqueued[mixer].load(Ordering::Acquire) > layer);
-                let routing = turn.routing;
-                let progress = misses.advance(
-                    turn.part,
-                    turn.env,
-                    &mut self.lock_feed(),
-                    routed,
-                    &|expert| routing.owns(layer, expert),
-                )?;
-                done &= progress == Progress::Done;
+                done &= self.advance(layer, turn, misses)?;
             }
             if done {
                 return Ok(());
@@ -1679,6 +1673,20 @@ pub(super) fn wide_wait_us(wide: &WideStats) -> u64 {
     (wide.compute_wait + wide.bring_wait + wide.round_wait).as_micros() as u64
 }
 
+/// The tier of experts says what its slots in RAM spare: every [`TELL_WORTH_EVERY`] steps, and
+/// until it has something to say at each. The first step of a load knows nothing of the experts
+/// yet, and with the next look 64 steps later the first prompts, of a few wide steps each, were
+/// read before anything could be weighed (#483). `steps`: those since it said something last.
+fn tell_worth(steps: &AtomicUsize, ram: &PinnedRam, worth: impl FnOnce() -> Option<ExpertsWorth>) {
+    if steps.fetch_add(1, Ordering::AcqRel) + 1 < TELL_WORTH_EVERY {
+        return;
+    }
+    if let Some(worth) = worth() {
+        steps.store(0, Ordering::Release);
+        ram.set_experts_worth(Some(worth));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1740,6 +1748,20 @@ mod tests {
         let whole = Served { split: false, ..now };
         let line = profile_line(4, 40, host, (0, ms(0)), whole, whole);
         assert!(line.starts_with("the mixture: 2.00 ms a step launching, "), "{line}");
+    }
+
+    /// A tier that knows nothing yet is asked again at the next step, not 64 steps later (#483).
+    #[test]
+    fn the_tier_is_asked_at_each_step_until_it_says_what_its_slots_spare() {
+        let (steps, ram) = (AtomicUsize::new(TELL_WORTH_EVERY - 1), PinnedRam::new(1 << 20));
+        let mut asked = Vec::new();
+        for step in 0..2 * TELL_WORTH_EVERY {
+            tell_worth(&steps, &ram, || {
+                asked.push(step);
+                (step >= 3).then(|| ExpertsWorth { slots: [(1 << 20, 1.0)].into(), drive: 1.0 })
+            });
+        }
+        assert_eq!(asked, [0, 1, 2, 3, 3 + TELL_WORTH_EVERY]);
     }
 
     #[test]
