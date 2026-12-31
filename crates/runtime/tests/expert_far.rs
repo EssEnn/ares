@@ -102,6 +102,8 @@ fn a_miss_is_read_where_it_lies_in_ram_and_is_not_uploaded() {
     // Every miss is counted where its bytes were: from the file once, then in RAM.
     let layers = LAYERS as u64;
     assert_eq!((stats.miss_from_disk, stats.miss_from_ram), (2 * layers, 2 * layers), "{stats:?}");
+    // So every pick is a hit or a miss, those read in place included.
+    assert_eq!((stats.picks, stats.hits, stats.miss_on_its_way), (4 * layers, 0, 0), "{stats:?}");
 }
 
 #[test]
