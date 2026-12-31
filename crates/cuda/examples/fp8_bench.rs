@@ -73,7 +73,14 @@ struct Bench {
 }
 
 impl Bench {
-    fn prepare(&self, k: usize, x: &DeviceBuffer, act: &DeviceBuffer, n_in: u32, n: u32) -> Result<()> {
+    fn prepare(
+        &self,
+        k: usize,
+        x: &DeviceBuffer,
+        act: &DeviceBuffer,
+        n_in: u32,
+        n: u32,
+    ) -> Result<()> {
         let (s, x, act) = (&self.stream, x.ptr(), act.ptr());
         unsafe {
             match k {
@@ -102,8 +109,10 @@ impl Bench {
             match k {
                 0 => self.kernels.matmul(s, TY, path, w, act, y, n_in, n_out, n),
                 1 => {
-                    let lent = Lent { at: ring.ptr(), bytes: ring.len(), status: self.status.ptr() };
-                    let ran = self.kernels.matmul_gang(s, TY, path, w, act, y, n_in, n_out, n, lent)?;
+                    let lent =
+                        Lent { at: ring.ptr(), bytes: ring.len(), status: self.status.ptr() };
+                    let ran =
+                        self.kernels.matmul_gang(s, TY, path, w, act, y, n_in, n_out, n, lent)?;
                     assert!(ran, "the gang did not run");
                     Ok(())
                 }
@@ -146,7 +155,10 @@ fn main() -> Result<()> {
         }
         let x: Vec<f32> = (0..n * n_in).map(|_| rng.activation()).collect();
         let bytes: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let (dw, dx) = (DeviceBuffer::new(&device, w.len() as u64)?, DeviceBuffer::new(&device, bytes.len() as u64)?);
+        let (dw, dx) = (
+            DeviceBuffer::new(&device, w.len() as u64)?,
+            DeviceBuffer::new(&device, bytes.len() as u64)?,
+        );
         dw.write(0, &w)?;
         dx.write(0, &bytes)?;
         let act = DeviceBuffer::new(&device, Fp4::activation_bytes(n_in as u32, n as u32) + 4096)?;
@@ -162,7 +174,8 @@ fn main() -> Result<()> {
             bench.stream.synchronize()?;
             let mut out = vec![0u8; 4 * n * n_out];
             y.read(0, &mut out)?;
-            let got: Vec<f32> = out.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            let got: Vec<f32> =
+                out.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
             assert!(got.iter().all(|v| v.is_finite()), "{name}: a value was not written");
             let rounded = weights(name, &plain, &w);
             // From the exact product, and from that of the rounded operands: rms over rms.
@@ -172,7 +185,8 @@ fn main() -> Result<()> {
                 let own = acts(name, row);
                 for r in 0..n_out {
                     let (a, b) = (&plain[r * n_in..][..n_in], &rounded[r * n_in..][..n_in]);
-                    let exact: f64 = a.iter().zip(row).map(|(w, x)| f64::from(*w) * f64::from(*x)).sum();
+                    let exact: f64 =
+                        a.iter().zip(row).map(|(w, x)| f64::from(*w) * f64::from(*x)).sum();
                     let mine: f64 = b.iter().zip(&own).map(|(w, x)| w * x).sum();
                     let got = f64::from(got[c * n_out + r]) / f64::from(factor);
                     exact_off += (got - exact).powi(2);
@@ -216,7 +230,8 @@ fn main() -> Result<()> {
                         if part == 0 {
                             bench.prepare(k, &dx, &act, n_in, n)?;
                         } else {
-                            let at = WeightPtr { at: w.ptr().offset(i % copies * bytes), factor: 1.0 };
+                            let at =
+                                WeightPtr { at: w.ptr().offset(i % copies * bytes), factor: 1.0 };
                             bench.product(k, at, &act, &y, &ring, (n_in, n_out, n))?;
                         }
                     }
@@ -236,7 +251,9 @@ fn main() -> Result<()> {
             };
             let ((p, ..), (m, lo, hi)) = (mid(&ms[k][0]), mid(&ms[k][1]));
             let tops = 2.0 * f64::from(n) * f64::from(n_in) * f64::from(n_out) / f64::from(m) / 1e9;
-            println!("RES {n:5} rows {name:10} product {m:.4} ms ({lo:.4} to {hi:.4}), {tops:.0} TOPS, rounding {p:.4} ms");
+            println!(
+                "RES {n:5} rows {name:10} product {m:.4} ms ({lo:.4} to {hi:.4}), {tops:.0} TOPS, rounding {p:.4} ms"
+            );
         }
     }
     Ok(())

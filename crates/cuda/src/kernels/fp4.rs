@@ -198,7 +198,9 @@ impl Fp4 {
             let (blocks, threads) =
                 if mode == 0 { ((n_in / 64 * n_batch).div_ceil(8), 256) } else { (n_batch, 512) };
             // SAFETY: the argument list matches ares_fp8_quantize_*; the ranges are the caller's.
-            return unsafe { self.quantize.launch(stream, [blocks, 1, 1], [threads, 1, 1], 0, args) };
+            return unsafe {
+                self.quantize.launch(stream, [blocks, 1, 1], [threads, 1, 1], 0, args)
+            };
         }
         let (scales, rows, _) = Self::sections(n_in, n_batch);
         let args = Args::new()

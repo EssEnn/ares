@@ -160,3 +160,52 @@ How far a rounded row is from its values, in rms, by a simulation of the roundin
 | Gaussian | 9.5 % | 0.87 % | 0.54 % | 0.02 % |
 | Gated (SiLU times a Gaussian) | 9.0 % | 0.84 % | 0.89 % | 0.02 % |
 | Gaussian, one value in 400 thirty times larger | 8.3 % | 0.78 % | 1.09 % | 0.02 % |
+
+## FP8 and int8 products on class 8.9: not taken (2026-12-31)
+
+Whether the FP8 instruction of Ada's tensor cores (`mma.m16n8k32`, E4M3 on both sides, f16 sums) reads
+prompts of NVFP4 files faster than today's path at the same quality (#444, tier 2). A prototype on an
+RTX 4080, dev/0.2 at 4b36eb2e, driver 620.85.02. Today's path is f16 tiles with f16 sums, or a gang of
+them: NVFP4 has no int8 kernel. **FP8 is a quarter faster and several hundred times farther from the
+exact products. It is not taken.**
+
+What was compared:
+
+- **FP8:** a weight is the E4M3 number nearest to level times scale, since NVFP4's scale changes every
+  16 values and the instruction takes 32; a row of activations is E4M3 after a power of two.
+- **FP8, two terms:** a second row of activations of what the first leaves. What is left of the error is
+  nearly all the weights'.
+- **int8:** the four scales of a block become one and the weights int8 codes of it; the activations have
+  a scale for every 64 values; exact i32 sums. No path of today, tried beside.
+
+**Speed.** The 9B above (Q4_K head), `qwen35_run`, `--layouts file`, in turn, tokens/s, the mean of two
+passes a run; nothing else computing:
+
+| Prompt | f16 (today) | FP8 | int8 | FP8, two terms |
+| --- | --- | --- | --- | --- |
+| 16 384 in steps of 512 | 5615, 5675, 5726 | 7141, 7122, 7171 (+26 %) | 6717, 6665, 6613 (+18 %) | 4817 (-15 %) |
+| 4096 in steps of 128 | 3450, 3404 | 3977, 4023 (+17 %) | 3936, 3943 (+15 %) | |
+
+The product alone (`fp8_bench`, 12288 x 4096, ms): 0.51 at 512 rows for the faster of today's two
+kernels, 0.33 for FP8, 0.38 for int8, 0.62 for two terms. FP8 runs at 155 TOPS there. Without the loads
+of the weights an earlier form ran at 230, so a better kernel could gain more; it would round the same.
+
+**Quality** against Ares's exact products (`--quality`, steps of 128): English prose (2665 rows), Rust
+(2041), and git and shell output (2657).
+
+| | f16 (today) | FP8 | FP8, two terms | int8 |
+| --- | --- | --- | --- | --- |
+| KL mean, prose | 7.1e-6 | 4.9e-3 | 2.3e-3 | 8.4e-4 |
+| KL mean, code | 8.4e-6 | 4.1e-3 | 2.0e-3 | 8.6e-4 |
+| KL median, tool output | 1.1e-6 | 4.2e-4 | 1.9e-4 | 8.1e-5 |
+| Same first token, all | 99.84 % | 96.75 % | 97.64 % | 98.45 % |
+| Other first token and no near tie | 1 row | 54 | 26 | 15 |
+| One product from the exact one, rms | 0.05 % | 3.5 % | 2.6 % | 1.7 % |
+
+The means of the tool output (2.8e-4, 0.080, 0.060, 0.026) are those of a few rows, KL up to 24, so the
+median stands there. The two terms of FP4 on class 12.0 are at 1.7e-4 (above, other texts): int8 is
+about five times that.
+
+The kernels do what they should: each FP8 product is within 0.04 % of the product of its rounded
+operands, computed on the CPU. Not run: other models, an RTX 4070, class 12.0, MXFP4 (whose scale for
+32 values would fit the instruction, so that only the activations' error is left).
